@@ -1,44 +1,137 @@
 export function compareShallow<T>(objA: T, objB: T): boolean {
-  return _evaluate(objA, objB, { mode: 'shallow' }, new WeakMap())
+  if (Object.is(objA, objB)) {
+    return true
+  }
+
+  if (!isObject(objA) || !isObject(objB)) {
+    return false
+  }
+
+  const result = compareCommon(objA, objB)
+  if (result !== undefined) {
+    return result
+  }
+
+  if (objA instanceof Map && objB instanceof Map) {
+    if (objA.size !== objB.size) return false
+
+    for (const [k, v] of objA) {
+      if (!objB.has(k) || !Object.is(v, objB.get(k))) return false
+    }
+
+    return true
+  }
+
+  if (objA instanceof Set && objB instanceof Set) {
+    if (objA.size !== objB.size) return false
+
+    for (const v of objA) {
+      if (!objB.has(v)) return false
+    }
+
+    return true
+  }
+
+  const keysA = getOwnKeys(objA)
+
+  if (keysA.length !== getOwnKeys(objB).length) {
+    return false
+  }
+
+  for (const key of keysA) {
+    if (
+      !Object.prototype.hasOwnProperty.call(objB, key) ||
+      !Object.is(objA[key as keyof T], objB[key as keyof T])
+    ) {
+      return false
+    }
+  }
+
+  return true
 }
 
 export function compareDeep<T>(objA: T, objB: T): boolean {
-  return _evaluate(objA, objB, { mode: 'deep' }, new WeakMap())
+  return deepEvaluate(objA, objB, new WeakMap())
 }
 
-function _evaluate<T>(
+function deepEvaluate<T>(
   objA: T,
   objB: T,
-  config: { mode: 'shallow' | 'deep' },
   seen: WeakMap<object, WeakSet<object>>,
 ): boolean {
   if (Object.is(objA, objB)) {
     return true
   }
 
-  if (
-    typeof objA !== 'object' ||
-    objA === null ||
-    typeof objB !== 'object' ||
-    objB === null
-  ) {
+  if (!isObject(objA) || !isObject(objB)) {
     return false
   }
 
   // guards against circular references
-  if (config.mode === 'deep') {
-    let seenB = seen.get(objA as object)
+  let seenB = seen.get(objA)
 
-    if (seenB?.has(objB as object)) return true
+  if (seenB?.has(objB)) return true
 
-    if (!seenB) {
-      seenB = new WeakSet()
-      seen.set(objA as object, seenB)
-    }
-
-    seenB.add(objB as object)
+  if (!seenB) {
+    seenB = new WeakSet()
+    seen.set(objA, seenB)
   }
 
+  seenB.add(objB)
+
+  const result = compareCommon(objA, objB)
+  if (result !== undefined) {
+    return result
+  }
+
+  if (objA instanceof Map && objB instanceof Map) {
+    if (objA.size !== objB.size) return false
+
+    for (const [k, v] of objA) {
+      if (!objB.has(k) || !deepEvaluate(v, objB.get(k), seen)) return false
+    }
+
+    return true
+  }
+
+  if (objA instanceof Set && objB instanceof Set) {
+    if (objA.size !== objB.size) return false
+
+    for (const v of objA) {
+      if (![...objB].some((bv) => deepEvaluate(v, bv, seen))) return false
+    }
+
+    return true
+  }
+
+  const keysA = getOwnKeys(objA)
+
+  if (keysA.length !== getOwnKeys(objB).length) {
+    return false
+  }
+
+  for (const key of keysA) {
+    if (
+      !Object.prototype.hasOwnProperty.call(objB, key) ||
+      !deepEvaluate(objA[key as keyof T], objB[key as keyof T], seen)
+    ) {
+      return false
+    }
+  }
+
+  return true
+}
+
+function isObject<T>(value: T): value is T & object {
+  return typeof value === 'object' && value !== null
+}
+
+/**
+ * Mode-agnostic checks shared by shallow and deep comparison.
+ * Returns a boolean when the result is decided, or `undefined` when the
+ * caller should continue with its own Map/Set/key traversal.
+ */
+function compareCommon(objA: object, objB: object): boolean | undefined {
   // guards against runtime cross type evaluation
   if (Object.getPrototypeOf(objA) !== Object.getPrototypeOf(objB)) {
     return false
@@ -61,42 +154,9 @@ function _evaluate<T>(
     )
   }
 
-  if (objA instanceof Map && objB instanceof Map) {
-    if (objA.size !== objB.size) return false
-
-    if (config.mode === 'deep') {
-      for (const [k, v] of objA) {
-        if (!objB.has(k) || !_evaluate(v, objB.get(k), config, seen))
-          return false
-      }
-    }
-
-    if (config.mode === 'shallow') {
-      for (const [k, v] of objA) {
-        if (!objB.has(k) || !Object.is(v, objB.get(k))) return false
-      }
-    }
-
-    return true
-  }
-
-  if (objA instanceof Set && objB instanceof Set) {
-    if (objA.size !== objB.size) return false
-
-    if (config.mode === 'deep') {
-      for (const v of objA) {
-        if (![...objB].some((bv) => _evaluate(v, bv, config, seen)))
-          return false
-      }
-    }
-
-    if (config.mode === 'shallow') {
-      for (const v of objA) {
-        if (!objB.has(v)) return false
-      }
-    }
-
-    return true
+  // Map and Set are traversed by the caller before custom `equals` is consulted
+  if (objA instanceof Map || objA instanceof Set) {
+    return undefined
   }
 
   if (
@@ -104,41 +164,10 @@ function _evaluate<T>(
     typeof (objA as { equals?: unknown }).equals === 'function' &&
     typeof (objB as { equals?: unknown }).equals === 'function'
   ) {
-    return (objA as unknown as { equals: (other: unknown) => boolean }).equals(
-      objB,
-    )
+    return (objA as { equals: (other: unknown) => boolean }).equals(objB)
   }
 
-  const keysA = getOwnKeys(objA as object)
-  const keysB = getOwnKeys(objB as object)
-
-  if (keysA.length !== keysB.length) {
-    return false
-  }
-
-  if (config.mode === 'deep') {
-    for (const key of keysA) {
-      if (
-        !Object.prototype.hasOwnProperty.call(objB, key) ||
-        !_evaluate(objA[key as keyof T], objB[key as keyof T], config, seen)
-      ) {
-        return false
-      }
-    }
-  }
-
-  if (config.mode === 'shallow') {
-    for (const key of keysA) {
-      if (
-        !Object.prototype.hasOwnProperty.call(objB, key) ||
-        !Object.is(objA[key as keyof T], objB[key as keyof T])
-      ) {
-        return false
-      }
-    }
-  }
-
-  return true
+  return undefined
 }
 
 function getOwnKeys(obj: object): Array<string | symbol> {
