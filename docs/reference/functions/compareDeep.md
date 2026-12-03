@@ -7,7 +7,7 @@ title: compareDeep
 function compareDeep<T>(objA, objB): boolean;
 ```
 
-Defined in: [compare.ts:5](https://github.com/TanStack/store/blob/main/packages/store/src/compare.ts#L5)
+Defined in: [compare.ts:10](https://github.com/TanStack/store/blob/main/packages/store/src/compare.ts#L10)
 
 ## Type Parameters
 
