@@ -510,5 +510,79 @@ describe('evaluate', () => {
       c.self = c
       expect(compareDeep(a, c)).toEqual(false)
     })
+
+    it('should ignore key order', () => {
+      expect(compareDeep({ a: 1, b: 2 }, { b: 2, a: 1 })).toEqual(true)
+      expect(compareDeep<unknown>({ a: 1, b: 2 }, { b: 2, c: 1 })).toEqual(
+        false,
+      )
+
+      const keys = Array.from({ length: 100 }, (_, i) => `key${i}`)
+      const wide = Object.fromEntries(keys.map((key) => [key, key]))
+      const wideReversed = Object.fromEntries(
+        [...keys].reverse().map((key) => [key, key]),
+      )
+      expect(compareDeep(wide, wideReversed)).toEqual(true)
+
+      const wideRenamed: Record<string, string> = {
+        ...wideReversed,
+        other: 'key50',
+      }
+      delete wideRenamed.key50
+      expect(compareDeep(wide, wideRenamed)).toEqual(false)
+    })
+
+    it('should compare long arrays', () => {
+      const items = Array.from({ length: 1000 }, (_, i) => ({ id: i }))
+      expect(compareDeep(items, structuredClone(items))).toEqual(true)
+
+      const lastChanged = [...items]
+      lastChanged[999] = { id: -1 }
+      expect(compareDeep(items, lastChanged)).toEqual(false)
+
+      expect(compareDeep(items, items.slice(0, 999))).toEqual(false)
+    })
+
+    it('should compare large Sets that share or clone their elements', () => {
+      const items = Array.from({ length: 1000 }, (_, i) => ({ id: i }))
+      expect(compareDeep(new Set(items), new Set(items))).toEqual(true)
+      expect(
+        compareDeep(new Set(items), new Set(structuredClone(items))),
+      ).toEqual(true)
+
+      const lastChanged = [...items]
+      lastChanged[999] = { id: -1 }
+      expect(compareDeep(new Set(items), new Set(lastChanged))).toEqual(false)
+    })
+
+    it('should compare array holes and extra own properties by own enumerable keys', () => {
+      const sparse = (length: number, entries: Record<number, unknown>) =>
+        Object.assign(new Array<unknown>(length), entries)
+
+      expect(compareDeep(sparse(3, { 0: 1, 2: 3 }), [1, undefined, 3])).toEqual(
+        false,
+      )
+      expect(
+        compareDeep(sparse(3, { 0: 1, 2: 3 }), sparse(3, { 0: 1, 2: 3 })),
+      ).toEqual(true)
+
+      expect(compareDeep<unknown>(Object.assign([1], { x: 1 }), [1])).toEqual(
+        false,
+      )
+      expect(
+        compareDeep(Object.assign([1], { x: 1 }), Object.assign([1], { x: 2 })),
+      ).toEqual(false)
+      expect(
+        compareDeep(Object.assign([1], { x: 1 }), Object.assign([1], { x: 1 })),
+      ).toEqual(true)
+    })
+
+    it('should treat an undefined value and a missing key as different', () => {
+      expect(compareDeep<unknown>({ a: undefined }, {})).toEqual(false)
+      expect(compareDeep<unknown>({ a: undefined }, { b: undefined })).toEqual(
+        false,
+      )
+      expect(compareDeep({ a: undefined }, { a: undefined })).toEqual(true)
+    })
   })
 })
