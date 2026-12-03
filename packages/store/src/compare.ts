@@ -97,8 +97,13 @@ function deepEvaluate<T>(
   if (objA instanceof Set && objB instanceof Set) {
     if (objA.size !== objB.size) return false
 
+    // Check for the same reference first, since unchanged elements usually
+    // are, and build the fallback list once rather than once per element.
+    let valuesB: Array<unknown> | undefined
     for (const v of objA) {
-      if (![...objB].some((bv) => deepEvaluate(v, bv, seen))) return false
+      if (objB.has(v)) continue
+      valuesB ??= [...objB]
+      if (!valuesB.some((bv) => deepEvaluate(v, bv, seen))) return false
     }
 
     return true
