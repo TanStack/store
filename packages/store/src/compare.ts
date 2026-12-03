@@ -1,156 +1,60 @@
+type Compare = (a: unknown, b: unknown) => boolean
+
 export function compareShallow<T>(objA: T, objB: T): boolean {
-  if (Object.is(objA, objB)) {
-    return true
-  }
-
-  if (!isObject(objA) || !isObject(objB)) {
-    return false
-  }
-
-  const result = compareCommon(objA, objB)
-  if (result !== undefined) {
-    return result
-  }
-
-  if (objA instanceof Map && objB instanceof Map) {
-    if (objA.size !== objB.size) return false
-
-    for (const [k, v] of objA) {
-      if (!objB.has(k) || !Object.is(v, objB.get(k))) return false
-    }
-
-    return true
-  }
-
-  if (objA instanceof Set && objB instanceof Set) {
-    if (objA.size !== objB.size) return false
-
-    for (const v of objA) {
-      if (!objB.has(v)) return false
-    }
-
-    return true
-  }
-
-  const keysA = getOwnKeys(objA)
-
-  if (keysA.length !== getOwnKeys(objB).length) {
-    return false
-  }
-
-  for (const key of keysA) {
-    if (
-      !Object.prototype.hasOwnProperty.call(objB, key) ||
-      !Object.is(objA[key as keyof T], objB[key as keyof T])
-    ) {
-      return false
-    }
-  }
-
-  return true
+  return (
+    Object.is(objA, objB) ||
+    (isObject(objA) && isObject(objB) && compareObjects(objA, objB, Object.is))
+  )
 }
 
 export function compareDeep<T>(objA: T, objB: T): boolean {
-  return deepEvaluate(objA, objB, new WeakMap())
-}
+  // created on first use, so primitive and identical inputs allocate nothing
+  let seen: WeakMap<object, WeakSet<object>> | undefined
 
-function deepEvaluate<T>(
-  objA: T,
-  objB: T,
-  seen: WeakMap<object, WeakSet<object>>,
-): boolean {
-  if (Object.is(objA, objB)) {
-    return true
-  }
-
-  if (!isObject(objA) || !isObject(objB)) {
-    return false
-  }
-
-  // guards against circular references
-  let seenB = seen.get(objA)
-
-  if (seenB?.has(objB)) return true
-
-  if (!seenB) {
-    seenB = new WeakSet()
-    seen.set(objA, seenB)
-  }
-
-  seenB.add(objB)
-
-  const result = compareCommon(objA, objB)
-  if (result !== undefined) {
-    return result
-  }
-
-  if (objA instanceof Map && objB instanceof Map) {
-    if (objA.size !== objB.size) return false
-
-    for (const [k, v] of objA) {
-      if (!objB.has(k) || !deepEvaluate(v, objB.get(k), seen)) return false
+  const deepEvaluate: Compare = (a, b) => {
+    if (Object.is(a, b)) {
+      return true
     }
 
-    return true
-  }
-
-  if (objA instanceof Set && objB instanceof Set) {
-    if (objA.size !== objB.size) return false
-
-    // Check for the same reference first, since unchanged elements usually
-    // are, and build the fallback list once rather than once per element.
-    let valuesB: Array<unknown> | undefined
-    for (const v of objA) {
-      if (objB.has(v)) continue
-      valuesB ??= [...objB]
-      if (!valuesB.some((bv) => deepEvaluate(v, bv, seen))) return false
-    }
-
-    return true
-  }
-
-  const keysA = getOwnKeys(objA)
-
-  if (keysA.length !== getOwnKeys(objB).length) {
-    return false
-  }
-
-  for (const key of keysA) {
-    if (
-      !Object.prototype.hasOwnProperty.call(objB, key) ||
-      !deepEvaluate(objA[key as keyof T], objB[key as keyof T], seen)
-    ) {
+    if (!isObject(a) || !isObject(b)) {
       return false
     }
+
+    // guards against circular references
+    seen ??= new WeakMap()
+    let seenB = seen.get(a)
+
+    if (seenB?.has(b)) return true
+
+    if (!seenB) {
+      seenB = new WeakSet()
+      seen.set(a, seenB)
+    }
+
+    seenB.add(b)
+
+    return compareObjects(a, b, deepEvaluate)
   }
 
-  return true
+  return deepEvaluate(objA, objB)
 }
 
-function isObject<T>(value: T): value is T & object {
+function isObject(value: unknown): value is object {
   return typeof value === 'object' && value !== null
 }
 
-/**
- * Mode-agnostic checks shared by shallow and deep comparison.
- * Returns a boolean when the result is decided, or `undefined` when the
- * caller should continue with its own Map/Set/key traversal.
- */
-function compareCommon(objA: object, objB: object): boolean | undefined {
-  // guards against runtime cross type evaluation
+function compareObjects(objA: any, objB: any, compareValues: Compare): boolean {
+  // guards against runtime cross type evaluation; past this point both
+  // objects share a prototype, so `objA instanceof X` implies the same of objB
   if (Object.getPrototypeOf(objA) !== Object.getPrototypeOf(objB)) {
     return false
   }
 
-  if (objA instanceof Date && objB instanceof Date) {
+  if (objA instanceof Date) {
     return objA.getTime() === objB.getTime()
   }
 
-  if (
-    typeof File !== 'undefined' &&
-    objA instanceof File &&
-    objB instanceof File
-  ) {
+  if (typeof File !== 'undefined' && objA instanceof File) {
     return (
       objA.name === objB.name &&
       objA.size === objB.size &&
@@ -159,24 +63,71 @@ function compareCommon(objA: object, objB: object): boolean | undefined {
     )
   }
 
-  // Map and Set are traversed by the caller before custom `equals` is consulted
-  if (objA instanceof Map || objA instanceof Set) {
-    return undefined
+  // Map and Set are traversed before custom `equals` is consulted
+  if (objA instanceof Map) {
+    if (objA.size !== objB.size) return false
+
+    for (const [k, v] of objA) {
+      if (!objB.has(k) || !compareValues(v, objB.get(k))) return false
+    }
+
+    return true
+  }
+
+  if (objA instanceof Set) {
+    if (objA.size !== objB.size) return false
+
+    // Check for the same reference first, since unchanged elements usually
+    // are, and build the fallback list once rather than once per element.
+    // With `Object.is` the fallback never matches, because `has` already
+    // uses the looser SameValueZero.
+    let valuesB: Array<unknown> | undefined
+    for (const v of objA) {
+      if (objB.has(v)) continue
+      valuesB ??= [...objB]
+      if (!valuesB.some((bv) => compareValues(v, bv))) return false
+    }
+
+    return true
   }
 
   if (
     objA.constructor === objB.constructor &&
-    typeof (objA as { equals?: unknown }).equals === 'function' &&
-    typeof (objB as { equals?: unknown }).equals === 'function'
+    typeof objA.equals === 'function' &&
+    typeof objB.equals === 'function'
   ) {
-    return (objA as { equals: (other: unknown) => boolean }).equals(objB)
+    return objA.equals(objB)
   }
 
-  return undefined
+  // String keys then symbol keys, in the same order as before, without
+  // allocating a combined key list for either object
+  const keysA = Object.keys(objA)
+  const symbolsA = Object.getOwnPropertySymbols(objA)
+
+  return (
+    keysA.length + symbolsA.length ===
+      Object.keys(objB).length + Object.getOwnPropertySymbols(objB).length &&
+    compareKeys(objA, objB, keysA, compareValues) &&
+    compareKeys(objA, objB, symbolsA, compareValues)
+  )
 }
 
-function getOwnKeys(obj: object): Array<string | symbol> {
-  return (Object.keys(obj) as Array<string | symbol>).concat(
-    Object.getOwnPropertySymbols(obj),
-  )
+function compareKeys(
+  objA: any,
+  objB: any,
+  keys: Array<string | symbol>,
+  compareValues: Compare,
+): boolean {
+  for (const key of keys) {
+    if (
+      !{}.hasOwnProperty.call(objB, key) ||
+      !(compareValues === Object.is
+        ? Object.is(objA[key], objB[key])
+        : compareValues(objA[key], objB[key]))
+    ) {
+      return false
+    }
+  }
+
+  return true
 }
