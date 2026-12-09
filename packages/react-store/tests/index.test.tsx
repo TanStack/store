@@ -734,6 +734,70 @@ describe('useSelector selection memo', () => {
     expect(result.current).toBe(-Infinity)
   })
 
+  it('seeds new selectors from the last committed selection', async () => {
+    const source = createAtom({ id: 1 })
+    const never = new Promise<never>(() => {})
+    const selectPending = vi.fn((value: { id: number }) => ({
+      ...value,
+      text: 'pending',
+    }))
+    const sameId = (a: { id: number }, b: { id: number }) => a.id === b.id
+
+    function Selected({
+      pending,
+      version,
+    }: {
+      pending: boolean
+      version: number
+    }) {
+      const selection = useSelector(
+        source,
+        pending ? selectPending : (value) => ({ ...value, text: 'committed' }),
+        { compare: pending ? Object.is : sameId },
+      )
+      if (pending) use(never)
+      return (
+        <output data-testid="selection">
+          {version}:{selection.text}
+        </output>
+      )
+    }
+
+    function App() {
+      const [view, setView] = useState({ pending: false, version: 0 })
+      return (
+        <>
+          <button
+            type="button"
+            onClick={() =>
+              startTransition(() => setView({ pending: true, version: 0 }))
+            }
+          >
+            Start
+          </button>
+          <button
+            type="button"
+            onClick={() => setView({ pending: false, version: 1 })}
+          >
+            Cancel
+          </button>
+          <Suspense fallback={<p>Loading</p>}>
+            <Selected {...view} />
+          </Suspense>
+        </>
+      )
+    }
+
+    const { getByRole, getByTestId } = render(<App />)
+    expect(getByTestId('selection')).toHaveTextContent('0:committed')
+    await act(() => {
+      fireEvent.click(getByRole('button', { name: 'Start' }))
+    })
+    expect(selectPending).toHaveBeenCalled()
+    fireEvent.click(getByRole('button', { name: 'Cancel' }))
+    expect(getByTestId('selection')).toHaveTextContent('1:committed')
+  })
+
   it('keeps object selections stable for a NaN snapshot', () => {
     const source = createAtom(NaN)
     const select = vi.fn((value: number) => ({ value }))

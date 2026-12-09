@@ -1,4 +1,4 @@
-import { useRef, useSyncExternalStore } from 'react'
+import { useEffect, useRef, useSyncExternalStore } from 'react'
 
 export interface UseSelectorOptions<TSelected> {
   compare?: (a: TSelected, b: TSelected) => boolean
@@ -15,7 +15,7 @@ type SelectionSource<T> = {
 }
 
 /**
- * Per-component callbacks and the last selection used to seed new callbacks.
+ * Per-component callbacks and the committed selection used to seed new callbacks.
  * Each snapshot callback keeps its own cache across interrupted renders.
  */
 type Instance<TSource, TSelected> = {
@@ -24,7 +24,7 @@ type Instance<TSource, TSelected> = {
   compare?: (a: TSelected, b: TSelected) => boolean
   subscribe?: (onStoreChange: () => void) => () => void
   getSnapshot?: () => TSelected
-  selection?: { value: TSelected }
+  committedSelection?: { value: TSelected }
 }
 
 function identity<TSource, TSelected>(snapshot: TSource): TSelected {
@@ -59,7 +59,7 @@ function createGetSnapshot<TSource, TSelected>(
     }
 
     const selected = selector(snapshot)
-    const previous = cache?.selection ?? instance.selection
+    const previous = cache?.selection ?? instance.committedSelection
     const selection =
       previous && compare(previous.value, selected)
         ? previous
@@ -68,7 +68,6 @@ function createGetSnapshot<TSource, TSelected>(
     cache ??= { snapshot, selection }
     cache.snapshot = snapshot
     cache.selection = selection
-    instance.selection = selection
     return selection.value
   }
 }
@@ -103,8 +102,7 @@ export function useSelector<TSource, TSelected = NoInfer<TSource>>(
   // One ref instead of `useCallback`s. `useSyncExternalStore` re-subscribes
   // whenever `subscribe` changes identity and schedules a passive effect plus
   // a consistency check whenever `getSnapshot` does, so both are only rebuilt
-  // when their inputs change. With a stable selector, a re-render that leaves
-  // the store untouched costs no allocations and no effects.
+  // when their inputs change.
   const instanceRef = useRef<Instance<TSource, TSelected> | null>(null)
   const instance = instanceRef.current ?? (instanceRef.current = {})
   const sourceChanged = instance.source !== source
@@ -133,9 +131,17 @@ export function useSelector<TSource, TSelected = NoInfer<TSource>>(
     )
   }
 
-  return useSyncExternalStore(
+  const selected = useSyncExternalStore(
     instance.subscribe!,
     instance.getSnapshot!,
     instance.getSnapshot,
   )
+
+  useEffect(() => {
+    if (instanceRef.current) {
+      instanceRef.current.committedSelection = { value: selected }
+    }
+  }, [selected])
+
+  return selected
 }
