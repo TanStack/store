@@ -1,5 +1,5 @@
 <script lang="ts">
-  const props: { write: () => void } = $props()
+  import { mountWriteStore as store } from './mountWriteStore.js'
 
-  $effect(() => props.write())
+  $effect(() => store.setState(() => ({ value: 'written on mount' })))
 </script>

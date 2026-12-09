@@ -7,7 +7,7 @@ import TestMountWrite from './MountWrite.test.svelte'
 import TestObjectSelector from './ObjectSelector.test.svelte'
 import TestRerender from './Render.test.svelte'
 import TestValue from './Value.test.svelte'
-import { mountWriteStore } from './mountWriteStore'
+import { mountWriteSelector, mountWriteStore } from './mountWriteStore'
 
 const user = userEvent.setup()
 
@@ -54,6 +54,37 @@ describe('useSelector', () => {
       expect(getByText('Value: written later')).toBeInTheDocument(),
     )
     expect(subscribe).toHaveBeenCalledTimes(1)
+    subscribe.mockRestore()
+  })
+
+  it('unsubscribes if the catch-up selection throws', () => {
+    mountWriteStore.setState(() => ({ value: 'initial' }))
+    const unsubscribe = vi.fn()
+    const original = mountWriteStore.subscribe.bind(mountWriteStore)
+    const subscribe = vi
+      .spyOn(mountWriteStore, 'subscribe')
+      .mockImplementation((observer, onError) => {
+        const subscription = original(observer, onError)
+        return {
+          unsubscribe() {
+            unsubscribe()
+            subscription.unsubscribe()
+          },
+        }
+      })
+    const select = vi
+      .spyOn(mountWriteSelector, 'select')
+      .mockImplementation((value) => {
+        if (value === 'written on mount') throw new Error('catch-up failed')
+        return value
+      })
+    try {
+      expect(() => render(TestMountWrite)).toThrow('catch-up failed')
+      expect(unsubscribe).toHaveBeenCalledTimes(1)
+    } finally {
+      select.mockRestore()
+      subscribe.mockRestore()
+    }
   })
 
   it('useSelector reads writable and readonly store state', async () => {

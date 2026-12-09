@@ -47,11 +47,16 @@ export function useSelector<TState, TSelected = NoInfer<TState>>(
       slice = data
     }
 
-    const { unsubscribe } = source.subscribe(handleStoreChange)
-    // Catch changes made before subscribing, without tracking `slice`.
-    untrack(handleStoreChange)
+    const subscription = source.subscribe(handleStoreChange)
+    try {
+      // Catch changes made before subscribing, without tracking `slice`.
+      untrack(handleStoreChange)
+    } catch (error) {
+      subscription.unsubscribe()
+      throw error
+    }
 
-    return unsubscribe
+    return () => subscription.unsubscribe()
   })
 
   return {
