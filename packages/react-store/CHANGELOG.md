@@ -1,5 +1,16 @@
 # @tanstack/react-store
 
+## 0.11.5
+
+### Patch Changes
+
+- [#428](https://github.com/TanStack/store/pull/428) [`a67af73`](https://github.com/TanStack/store/commit/a67af73703c412dfd1897b7e5228a55662dedbe2) - Keep computed atom subscriptions active when a getter throws. Notify observers through their optional error handler, rethrow the cached error on reads, and resume value notifications when the getter recovers.
+
+  Notify mounted React and Preact selectors when a computed getter throws so the nearest error boundary can render its fallback.
+
+- Updated dependencies [[`84fdd68`](https://github.com/TanStack/store/commit/84fdd68092e7452971e878ad67a5a2657d128caa), [`772f781`](https://github.com/TanStack/store/commit/772f7812c985996deb4e9a56ee0f5034855a43d1), [`a67af73`](https://github.com/TanStack/store/commit/a67af73703c412dfd1897b7e5228a55662dedbe2)]:
+  - @tanstack/store@0.11.4
+
 ## 0.11.4
 
 ### Patch Changes
