@@ -181,15 +181,20 @@ export function createAtom<T>(
       onError?: Observer<T>['error'],
     ) {
       const obs = toObserver(observerOrFn, onError)
-      const observed = { current: false }
+      const observed: { current: boolean; initialError?: { error: unknown } } =
+        { current: false }
       const e = effect(() => {
         let value: T
         try {
           value = atom.get()
         } catch (error) {
-          observed.current = true
-          activeSub = undefined
-          obs.error?.(error)
+          if (observed.current) {
+            activeSub = undefined
+            obs.error?.(error)
+          } else {
+            observed.current = true
+            observed.initialError = { error }
+          }
           return
         }
         if (!observed.current) {
@@ -201,6 +206,22 @@ export function createAtom<T>(
           obs.next?.(value)
         }
       })
+
+      const initialError = observed.initialError
+      if (initialError) {
+        // Finish tracking the subscription before its error handler can update an input.
+        observed.initialError = undefined
+        const prevSub = activeSub
+        activeSub = undefined
+        try {
+          obs.error?.(initialError.error)
+        } catch (error) {
+          e.stop()
+          throw error
+        } finally {
+          activeSub = prevSub
+        }
+      }
 
       return {
         unsubscribe: () => {
