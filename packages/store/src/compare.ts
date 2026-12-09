@@ -1,58 +1,60 @@
+type Compare = (a: unknown, b: unknown) => boolean
+
 export function compareShallow<T>(objA: T, objB: T): boolean {
-  return _evaluate(objA, objB, { mode: 'shallow' }, new WeakMap())
+  return (
+    Object.is(objA, objB) ||
+    (isObject(objA) && isObject(objB) && compareObjects(objA, objB, Object.is))
+  )
 }
 
 export function compareDeep<T>(objA: T, objB: T): boolean {
-  return _evaluate(objA, objB, { mode: 'deep' }, new WeakMap())
-}
+  // created on first use, so primitive and identical inputs allocate nothing
+  let seen: WeakMap<object, WeakSet<object>> | undefined
 
-function _evaluate<T>(
-  objA: T,
-  objB: T,
-  config: { mode: 'shallow' | 'deep' },
-  seen: WeakMap<object, WeakSet<object>>,
-): boolean {
-  if (Object.is(objA, objB)) {
-    return true
-  }
+  const deepEvaluate: Compare = (a, b) => {
+    if (Object.is(a, b)) {
+      return true
+    }
 
-  if (
-    typeof objA !== 'object' ||
-    objA === null ||
-    typeof objB !== 'object' ||
-    objB === null
-  ) {
-    return false
-  }
+    if (!isObject(a) || !isObject(b)) {
+      return false
+    }
 
-  // guards against circular references
-  if (config.mode === 'deep') {
-    let seenB = seen.get(objA as object)
+    // guards against circular references
+    seen ??= new WeakMap()
+    let seenB = seen.get(a)
 
-    if (seenB?.has(objB as object)) return true
+    if (seenB?.has(b)) return true
 
     if (!seenB) {
       seenB = new WeakSet()
-      seen.set(objA as object, seenB)
+      seen.set(a, seenB)
     }
 
-    seenB.add(objB as object)
+    seenB.add(b)
+
+    return compareObjects(a, b, deepEvaluate)
   }
 
-  // guards against runtime cross type evaluation
+  return deepEvaluate(objA, objB)
+}
+
+function isObject(value: unknown): value is object {
+  return typeof value === 'object' && value !== null
+}
+
+function compareObjects(objA: any, objB: any, compareValues: Compare): boolean {
+  // guards against runtime cross type evaluation; past this point both
+  // objects share a prototype, so `objA instanceof X` implies the same of objB
   if (Object.getPrototypeOf(objA) !== Object.getPrototypeOf(objB)) {
     return false
   }
 
-  if (objA instanceof Date && objB instanceof Date) {
+  if (objA instanceof Date) {
     return objA.getTime() === objB.getTime()
   }
 
-  if (
-    typeof File !== 'undefined' &&
-    objA instanceof File &&
-    objB instanceof File
-  ) {
+  if (typeof File !== 'undefined' && objA instanceof File) {
     return (
       objA.name === objB.name &&
       objA.size === objB.size &&
@@ -61,39 +63,29 @@ function _evaluate<T>(
     )
   }
 
-  if (objA instanceof Map && objB instanceof Map) {
+  // Map and Set are traversed before custom `equals` is consulted
+  if (objA instanceof Map) {
     if (objA.size !== objB.size) return false
 
-    if (config.mode === 'deep') {
-      for (const [k, v] of objA) {
-        if (!objB.has(k) || !_evaluate(v, objB.get(k), config, seen))
-          return false
-      }
-    }
-
-    if (config.mode === 'shallow') {
-      for (const [k, v] of objA) {
-        if (!objB.has(k) || !Object.is(v, objB.get(k))) return false
-      }
+    for (const [k, v] of objA) {
+      if (!objB.has(k) || !compareValues(v, objB.get(k))) return false
     }
 
     return true
   }
 
-  if (objA instanceof Set && objB instanceof Set) {
+  if (objA instanceof Set) {
     if (objA.size !== objB.size) return false
 
-    if (config.mode === 'deep') {
-      for (const v of objA) {
-        if (![...objB].some((bv) => _evaluate(v, bv, config, seen)))
-          return false
-      }
-    }
-
-    if (config.mode === 'shallow') {
-      for (const v of objA) {
-        if (!objB.has(v)) return false
-      }
+    // Check for the same reference first, since unchanged elements usually
+    // are, and build the fallback list once rather than once per element.
+    // With `Object.is` the fallback never matches, because `has` already
+    // uses the looser SameValueZero.
+    let valuesB: Array<unknown> | undefined
+    for (const v of objA) {
+      if (objB.has(v)) continue
+      valuesB ??= [...objB]
+      if (!valuesB.some((bv) => compareValues(v, bv))) return false
     }
 
     return true
@@ -101,48 +93,41 @@ function _evaluate<T>(
 
   if (
     objA.constructor === objB.constructor &&
-    typeof (objA as { equals?: unknown }).equals === 'function' &&
-    typeof (objB as { equals?: unknown }).equals === 'function'
+    typeof objA.equals === 'function' &&
+    typeof objB.equals === 'function'
   ) {
-    return (objA as unknown as { equals: (other: unknown) => boolean }).equals(
-      objB,
-    )
+    return objA.equals(objB)
   }
 
-  const keysA = getOwnKeys(objA as object)
-  const keysB = getOwnKeys(objB as object)
+  // String keys then symbol keys, in the same order as before, without
+  // allocating a combined key list for either object
+  const keysA = Object.keys(objA)
+  const symbolsA = Object.getOwnPropertySymbols(objA)
 
-  if (keysA.length !== keysB.length) {
-    return false
-  }
+  return (
+    keysA.length + symbolsA.length ===
+      Object.keys(objB).length + Object.getOwnPropertySymbols(objB).length &&
+    compareKeys(objA, objB, keysA, compareValues) &&
+    compareKeys(objA, objB, symbolsA, compareValues)
+  )
+}
 
-  if (config.mode === 'deep') {
-    for (const key of keysA) {
-      if (
-        !Object.prototype.hasOwnProperty.call(objB, key) ||
-        !_evaluate(objA[key as keyof T], objB[key as keyof T], config, seen)
-      ) {
-        return false
-      }
-    }
-  }
-
-  if (config.mode === 'shallow') {
-    for (const key of keysA) {
-      if (
-        !Object.prototype.hasOwnProperty.call(objB, key) ||
-        !Object.is(objA[key as keyof T], objB[key as keyof T])
-      ) {
-        return false
-      }
+function compareKeys(
+  objA: any,
+  objB: any,
+  keys: Array<string | symbol>,
+  compareValues: Compare,
+): boolean {
+  for (const key of keys) {
+    if (
+      !{}.hasOwnProperty.call(objB, key) ||
+      !(compareValues === Object.is
+        ? Object.is(objA[key], objB[key])
+        : compareValues(objA[key], objB[key]))
+    ) {
+      return false
     }
   }
 
   return true
-}
-
-function getOwnKeys(obj: object): Array<string | symbol> {
-  return (Object.keys(obj) as Array<string | symbol>).concat(
-    Object.getOwnPropertySymbols(obj),
-  )
 }

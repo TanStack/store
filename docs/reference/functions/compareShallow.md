@@ -7,7 +7,7 @@ title: compareShallow
 function compareShallow<T>(objA, objB): boolean;
 ```
 
-Defined in: [compare.ts:1](https://github.com/TanStack/store/blob/main/packages/store/src/compare.ts#L1)
+Defined in: [compare.ts:3](https://github.com/TanStack/store/blob/main/packages/store/src/compare.ts#L3)
 
 ## Type Parameters
 
