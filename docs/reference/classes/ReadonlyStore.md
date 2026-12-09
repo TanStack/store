@@ -3,7 +3,7 @@ id: ReadonlyStore
 title: ReadonlyStore
 ---
 
-Defined in: [store.ts:60](https://github.com/TanStack/store/blob/main/packages/store/src/store.ts#L60)
+Defined in: store.ts:64
 
 ## Type Parameters
 
@@ -23,7 +23,7 @@ Defined in: [store.ts:60](https://github.com/TanStack/store/blob/main/packages/s
 new ReadonlyStore<T>(getValue): ReadonlyStore<T>;
 ```
 
-Defined in: [store.ts:65](https://github.com/TanStack/store/blob/main/packages/store/src/store.ts#L65)
+Defined in: store.ts:69
 
 #### Parameters
 
@@ -41,7 +41,7 @@ Defined in: [store.ts:65](https://github.com/TanStack/store/blob/main/packages/s
 new ReadonlyStore<T>(initialValue): ReadonlyStore<T>;
 ```
 
-Defined in: [store.ts:66](https://github.com/TanStack/store/blob/main/packages/store/src/store.ts#L66)
+Defined in: store.ts:70
 
 #### Parameters
 
@@ -63,7 +63,7 @@ Defined in: [store.ts:66](https://github.com/TanStack/store/blob/main/packages/s
 get state(): T;
 ```
 
-Defined in: [store.ts:74](https://github.com/TanStack/store/blob/main/packages/store/src/store.ts#L74)
+Defined in: store.ts:78
 
 ##### Returns
 
@@ -83,7 +83,7 @@ Omit.state
 get(): T;
 ```
 
-Defined in: [store.ts:77](https://github.com/TanStack/store/blob/main/packages/store/src/store.ts#L77)
+Defined in: store.ts:81
 
 #### Returns
 
@@ -103,7 +103,10 @@ Omit.get
 subscribe(observerOrFn, error?): Subscription;
 ```
 
-Defined in: [store.ts:80](https://github.com/TanStack/store/blob/main/packages/store/src/store.ts#L80)
+Defined in: store.ts:88
+
+Use the second argument to handle errors when subscribing with a function.
+For an observer object, define its `error` method to receive errors.
 
 #### Parameters
 

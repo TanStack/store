@@ -3,7 +3,7 @@ id: Store
 title: Store
 ---
 
-Defined in: [store.ts:15](https://github.com/TanStack/store/blob/main/packages/store/src/store.ts#L15)
+Defined in: store.ts:15
 
 ## Type Parameters
 
@@ -23,7 +23,7 @@ Defined in: [store.ts:15](https://github.com/TanStack/store/blob/main/packages/s
 new Store<T, TActions>(getValue): Store<T, TActions>;
 ```
 
-Defined in: [store.ts:18](https://github.com/TanStack/store/blob/main/packages/store/src/store.ts#L18)
+Defined in: store.ts:18
 
 #### Parameters
 
@@ -41,7 +41,7 @@ Defined in: [store.ts:18](https://github.com/TanStack/store/blob/main/packages/s
 new Store<T, TActions>(initialValue): Store<T, TActions>;
 ```
 
-Defined in: [store.ts:19](https://github.com/TanStack/store/blob/main/packages/store/src/store.ts#L19)
+Defined in: store.ts:19
 
 #### Parameters
 
@@ -59,7 +59,7 @@ Defined in: [store.ts:19](https://github.com/TanStack/store/blob/main/packages/s
 new Store<T, TActions>(initialValue, actionsFactory): Store<T, TActions>;
 ```
 
-Defined in: [store.ts:20](https://github.com/TanStack/store/blob/main/packages/store/src/store.ts#L20)
+Defined in: store.ts:20
 
 #### Parameters
 
@@ -83,7 +83,7 @@ Defined in: [store.ts:20](https://github.com/TanStack/store/blob/main/packages/s
 readonly actions: TActions;
 ```
 
-Defined in: [store.ts:17](https://github.com/TanStack/store/blob/main/packages/store/src/store.ts#L17)
+Defined in: store.ts:17
 
 ## Accessors
 
@@ -95,7 +95,7 @@ Defined in: [store.ts:17](https://github.com/TanStack/store/blob/main/packages/s
 get state(): T;
 ```
 
-Defined in: [store.ts:46](https://github.com/TanStack/store/blob/main/packages/store/src/store.ts#L46)
+Defined in: store.ts:46
 
 ##### Returns
 
@@ -109,7 +109,7 @@ Defined in: [store.ts:46](https://github.com/TanStack/store/blob/main/packages/s
 get(): T;
 ```
 
-Defined in: [store.ts:49](https://github.com/TanStack/store/blob/main/packages/store/src/store.ts#L49)
+Defined in: store.ts:49
 
 #### Returns
 
@@ -123,7 +123,7 @@ Defined in: [store.ts:49](https://github.com/TanStack/store/blob/main/packages/s
 setState(updater): void;
 ```
 
-Defined in: [store.ts:43](https://github.com/TanStack/store/blob/main/packages/store/src/store.ts#L43)
+Defined in: store.ts:43
 
 #### Parameters
 
@@ -143,7 +143,10 @@ Defined in: [store.ts:43](https://github.com/TanStack/store/blob/main/packages/s
 subscribe(observerOrFn, error?): Subscription;
 ```
 
-Defined in: [store.ts:52](https://github.com/TanStack/store/blob/main/packages/store/src/store.ts#L52)
+Defined in: store.ts:56
+
+Use the second argument to handle errors when subscribing with a function.
+For an observer object, define its `error` method to receive errors.
 
 #### Parameters
 

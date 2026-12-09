@@ -49,6 +49,10 @@ export class Store<T, TActions extends StoreActionMap = never> {
   public get() {
     return this.state
   }
+  /**
+   * Use the second argument to handle errors when subscribing with a function.
+   * For an observer object, define its `error` method to receive errors.
+   */
   public subscribe(
     observerOrFn: Observer<T> | ((value: T) => void),
     error?: Observer<T>['error'],
@@ -77,6 +81,10 @@ export class ReadonlyStore<T> implements Omit<
   public get() {
     return this.state
   }
+  /**
+   * Use the second argument to handle errors when subscribing with a function.
+   * For an observer object, define its `error` method to receive errors.
+   */
   public subscribe(
     observerOrFn: Observer<T> | ((value: T) => void),
     error?: Observer<T>['error'],
