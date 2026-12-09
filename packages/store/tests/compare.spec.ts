@@ -727,6 +727,34 @@ describe('evaluate', () => {
         expect(reads).toBeLessThan(1000)
       })
 
+      it('limits equal pairs consistently when revisited at a greater depth', () => {
+        const left = { value: 1 }
+        const right = { value: 1 }
+        const wrap = (leaf: object, depth: number) => {
+          let node: object = leaf
+          for (let i = 0; i < depth; i++) node = { node }
+          return node
+        }
+
+        for (const depth of [498, 499]) {
+          const leftLong = wrap(left, depth)
+          const rightLong = wrap(right, depth)
+          const expected = depth === 498
+          expect(
+            compareDeep(
+              { short: left, long: leftLong },
+              { short: right, long: rightLong },
+            ),
+          ).toBe(expected)
+          expect(
+            compareDeep(
+              { long: leftLong, short: left },
+              { long: rightLong, short: right },
+            ),
+          ).toBe(expected)
+        }
+      })
+
       it('should report values nested past the max depth as unequal instead of overflowing the stack', () => {
         expect(() =>
           compareDeep(nestedArrays(20000), nestedArrays(20000)),

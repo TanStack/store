@@ -10,12 +10,16 @@ export function compareDeep<T>(objA: T, objB: T): boolean {
 // further, so hostile or accidental deep nesting cannot overflow the stack.
 const MAX_DEPTH = 500
 
-const EQUAL = 0
 const NOT_EQUAL = -1
+
+// An equal result is reusable only at a depth with at least as much room.
+interface Equal {
+  checkedAt: number
+}
 
 // A pair that compared equal while assuming that some in-progress pairs above
 // it are equal. It is reused as equal until one of those pairs finishes.
-interface Provisional {
+interface Provisional extends Equal {
   // the shallowest in-progress pair it depends on
   lowest: number
 }
@@ -28,9 +32,9 @@ interface DepthLimited {
 }
 
 // Each compared pair (a, b) has a state: its stack depth (a positive number)
-// while it is still being compared, EQUAL or NOT_EQUAL once it is final, or a
-// Provisional or DepthLimited result.
-type PairState = number | Provisional | DepthLimited
+// while it is still being compared, an equal or unequal result once it is
+// final, or a provisional or depth-limited result.
+type PairState = number | Equal | Provisional | DepthLimited
 type PairStates = Map<object, PairState>
 
 interface Seen {
@@ -88,7 +92,6 @@ function _evaluate<T>(
 
   let pairs = seen.pairs.get(objA)
   const state = pairs?.get(objB)
-  if (state === EQUAL) return true
   if (state === NOT_EQUAL) return false
 
   // guards against circular references: a pair that is still being compared
@@ -98,14 +101,17 @@ function _evaluate<T>(
     seen.lowestAssumed = Math.min(seen.lowestAssumed, state)
     return true
   }
-  if (state && 'lowest' in state) {
-    seen.lowestAssumed = Math.min(seen.lowestAssumed, state.lowest)
+  const depth = seen.depth + 1
+  if (state && 'checkedAt' in state && depth <= state.checkedAt) {
+    if ('lowest' in state) {
+      seen.lowestAssumed = Math.min(seen.lowestAssumed, state.lowest)
+    }
     return true
   }
 
   if (
-    seen.depth >= MAX_DEPTH ||
-    (state !== undefined && seen.depth + 1 >= state.failedAt)
+    depth > MAX_DEPTH ||
+    (state && 'failedAt' in state && depth >= state.failedAt)
   ) {
     seen.depthLimitHits++
     return false
@@ -115,7 +121,7 @@ function _evaluate<T>(
     pairs = new Map()
     seen.pairs.set(objA, pairs)
   }
-  const depth = ++seen.depth
+  seen.depth = depth
   pairs.set(objB, depth)
   const outerLowestAssumed = seen.lowestAssumed
   const depthLimitHitsBefore = seen.depthLimitHits
@@ -139,14 +145,16 @@ function _evaluate<T>(
     if (dependents) {
       for (const entry of dependents) {
         const [states, b, provisional] = entry
+        if (states.get(b) !== provisional) continue
         if (!result) {
           states.delete(b)
           continue
         }
         // it also depends on whatever this pair assumed
         provisional.lowest = Math.min(provisional.lowest, innerLowestAssumed)
-        if (provisional.lowest >= depth) states.set(b, EQUAL)
-        else addPending(seen, depth - 1, entry)
+        if (provisional.lowest >= depth) {
+          states.set(b, { checkedAt: provisional.checkedAt })
+        } else addPending(seen, depth - 1, entry)
       }
     }
 
@@ -162,9 +170,12 @@ function _evaluate<T>(
         pairs.set(objB, NOT_EQUAL)
       }
     } else if (!assumedAbove) {
-      pairs.set(objB, EQUAL)
+      pairs.set(objB, { checkedAt: depth })
     } else {
-      const provisional: Provisional = { lowest: innerLowestAssumed }
+      const provisional: Provisional = {
+        checkedAt: depth,
+        lowest: innerLowestAssumed,
+      }
       pairs.set(objB, provisional)
       addPending(seen, depth - 1, [pairs, objB, provisional])
     }
