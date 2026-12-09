@@ -84,21 +84,25 @@ describe('computed atom errors', () => {
     expect(computed.get()).toBe(4)
   })
 
-  test('can recover when the initial error handler updates an input', () => {
-    const { input, computed, error } = setup(-1)
-    const next = vi.fn()
-    const onError = vi.fn(() => input.set(1))
-    const subscription = computed.subscribe({ next, error: onError })
+  test.each([-1, 1])(
+    'can recover when an error handler updates an input (initial value %s)',
+    (initialValue) => {
+      const { input, computed, error } = setup(initialValue)
+      const next = vi.fn()
+      const onError = vi.fn(() => input.set(1))
+      const subscription = computed.subscribe({ next, error: onError })
 
-    try {
-      expect(onError).toHaveBeenCalledExactlyOnceWith(error)
-      expect(next).toHaveBeenCalledExactlyOnceWith(2)
-      input.set(2)
-      expect(next.mock.calls).toEqual([[2], [4]])
-    } finally {
-      subscription.unsubscribe()
-    }
-  })
+      try {
+        if (initialValue > 0) input.set(-1)
+        expect(onError).toHaveBeenCalledExactlyOnceWith(error)
+        expect(next).toHaveBeenCalledExactlyOnceWith(2)
+        input.set(2)
+        expect(next.mock.calls).toEqual([[2], [4]])
+      } finally {
+        subscription.unsubscribe()
+      }
+    },
+  )
 
   test('caches an initial error and notifies a new subscriber when the getter recovers', () => {
     const { input, computed, getter, error } = setup(-1)

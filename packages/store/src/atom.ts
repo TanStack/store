@@ -181,47 +181,26 @@ export function createAtom<T>(
       onError?: Observer<T>['error'],
     ) {
       const obs = toObserver(observerOrFn, onError)
-      const observed: { current: boolean; initialError?: { error: unknown } } =
-        { current: false }
+      let observed = false
       const e = effect(() => {
         let value: T
         try {
           value = atom.get()
         } catch (error) {
-          if (observed.current) {
-            activeSub = undefined
-            obs.error?.(error)
-          } else {
-            observed.current = true
-            observed.initialError = { error }
-          }
-          return
+          observed = true
+          const reportError = obs.error
+          return reportError && (() => reportError(error))
         }
-        if (!observed.current) {
-          observed.current = true
+        if (!observed) {
+          observed = true
         } else {
           // Observer reads must not become dependencies of the subscription.
           // The enclosing effect restores activeSub in its finally block.
           activeSub = undefined
           obs.next?.(value)
         }
+        return undefined
       })
-
-      const initialError = observed.initialError
-      if (initialError) {
-        // Finish tracking the subscription before its error handler can update an input.
-        observed.initialError = undefined
-        const prevSub = activeSub
-        activeSub = undefined
-        try {
-          obs.error?.(initialError.error)
-        } catch (error) {
-          e.stop()
-          throw error
-        } finally {
-          activeSub = prevSub
-        }
-      }
 
       return {
         unsubscribe: () => {
@@ -323,19 +302,29 @@ interface Effect extends ReactiveNode {
   stop: () => void
 }
 
-function effect<T>(fn: () => T): Effect {
-  const run = (): T => {
+function effect(fn: () => (() => void) | undefined): Effect {
+  const run = () => {
     const prevSub = activeSub
     activeSub = effectObj
     ++cycle
     effectObj.depsTail = undefined
     effectObj.flags = WATCHING | RECURSED_CHECK
+    let afterTracking: ReturnType<typeof fn>
     try {
-      return fn()
+      afterTracking = fn()
     } finally {
       activeSub = prevSub
       effectObj.flags &= ~RECURSED_CHECK
       purgeDeps(effectObj)
+    }
+    if (afterTracking) {
+      // An error handler may update a dependency and schedule this effect again.
+      activeSub = undefined
+      try {
+        afterTracking()
+      } finally {
+        activeSub = prevSub
+      }
     }
   }
   const effectObj: Effect = {
@@ -361,7 +350,12 @@ function effect<T>(fn: () => T): Effect {
     },
   }
 
-  run()
+  try {
+    run()
+  } catch (error) {
+    effectObj.stop()
+    throw error
+  }
 
   return effectObj
 }
