@@ -163,6 +163,7 @@ export function createAtom<T>(
   const isComputed = typeof valueOrFn === 'function'
   const getter = valueOrFn as (prev?: T) => T
   let computedError: { error: unknown } | undefined
+  let hasSnapshot = !isComputed
 
   // Create plain object atom
   const atom: InternalAtom<T> = {
@@ -216,23 +217,24 @@ export function createAtom<T>(
     _update(getValue?: T | ((snapshot: T) => T)): boolean {
       const prevSub = activeSub
       const compare = options?.compare ?? Object.is
+      const recompute = arguments.length === 0
       // Concrete async results keep the dependencies collected by the getter.
       const shouldTrackDeps =
-        isComputed && (getValue === undefined || typeof getValue === 'function')
+        isComputed && (recompute || typeof getValue === 'function')
       if (shouldTrackDeps) {
         activeSub = atom
         ++cycle
         atom.depsTail = undefined
         atom.flags = MUTABLE | RECURSED_CHECK
-      } else if (getValue === undefined) {
-        // Mutable atoms can be marked dirty by the reactive graph, but they should
-        // never be recomputed without an explicit value/updater.
+      } else if (recompute) {
+        // Internal recomputation must not clear mutable atoms. An explicit
+        // undefined is still a valid value.
         return false
       }
       try {
         const oldValue = atom._snapshot
         let newValue: T
-        if (getValue === undefined) {
+        if (recompute) {
           try {
             newValue = getter(oldValue)
           } catch (error) {
@@ -243,11 +245,12 @@ export function createAtom<T>(
           newValue =
             typeof getValue === 'function'
               ? (getValue as (snapshot: T) => T)(oldValue)
-              : getValue
+              : getValue!
         }
-        const changed = oldValue === undefined || !compare(oldValue, newValue)
+        const changed = !hasSnapshot || !compare(oldValue, newValue)
         if (changed) {
           atom._snapshot = newValue
+          hasSnapshot = true
         }
         const recovered = computedError !== undefined
         computedError = undefined
