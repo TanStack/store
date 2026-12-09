@@ -211,13 +211,11 @@ export function createAtom<T>(
         activeSub = atom
         ++cycle
         atom.depsTail = undefined
+        atom.flags = MUTABLE | RECURSED_CHECK
       } else if (getValue === undefined) {
         // Mutable atoms can be marked dirty by the reactive graph, but they should
         // never be recomputed without an explicit value/updater.
         return false
-      }
-      if (isComputed) {
-        atom.flags = MUTABLE | RECURSED_CHECK
       }
       try {
         const oldValue = atom._snapshot
@@ -234,10 +232,8 @@ export function createAtom<T>(
         return false
       } finally {
         activeSub = prevSub
-        if (isComputed) {
-          atom.flags &= ~RECURSED_CHECK
-        }
         if (shouldTrackDeps) {
+          atom.flags &= ~RECURSED_CHECK
           purgeDeps(atom)
         }
       }

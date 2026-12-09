@@ -206,6 +206,28 @@ describe('async atoms', () => {
     subscription.unsubscribe()
   })
 
+  test('tracks inputs again when a request settles before resubscribing', async () => {
+    const input = createAtom('first')
+    const getValue = vi.fn(() => Promise.resolve(input.get()))
+    const atom = createAsyncAtom(getValue)
+
+    atom.subscribe(() => {}).unsubscribe()
+    await Promise.resolve()
+
+    const observer = vi.fn()
+    const subscription = atom.subscribe(observer)
+    await Promise.resolve()
+    input.set('second')
+    await Promise.resolve()
+
+    expect(getValue).toHaveBeenCalledTimes(3)
+    expect(observer).toHaveBeenLastCalledWith({
+      status: 'done',
+      data: 'second',
+    })
+    subscription.unsubscribe()
+  })
+
   test('ordinary computed atoms still prune unused dependencies', () => {
     const useFirst = createAtom(true)
     const first = createAtom('alice')
