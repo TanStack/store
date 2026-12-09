@@ -6,7 +6,10 @@ export interface UseSelectorOptions<TSelected> {
 
 type SelectionSource<T> = {
   get: () => T
-  subscribe: (listener: (value: T) => void) => {
+  subscribe: (
+    listener: (value: T) => void,
+    onError?: (error: unknown) => void,
+  ) => {
     unsubscribe: () => void
   }
 }
@@ -34,7 +37,7 @@ function defaultCompare<T>(a: T, b: T) {
 
 function createSubscribe<T>(source: SelectionSource<T>) {
   return (onStoreChange: () => void) => {
-    const subscription = source.subscribe(onStoreChange)
+    const subscription = source.subscribe(onStoreChange, onStoreChange)
     return () => subscription.unsubscribe()
   }
 }
