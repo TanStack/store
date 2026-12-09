@@ -9,7 +9,7 @@
     "test:types": "tsrx-tsc --noEmit -p tsconfig.json"
   },
   "dependencies": {
-    "@tanstack/octane-store": "^0.13.1",
+    "@tanstack/octane-store": "^0.13.2",
     "octane": "0.12.1"
   },
   "devDependencies": {
