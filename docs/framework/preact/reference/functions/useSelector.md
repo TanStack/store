@@ -10,7 +10,7 @@ function useSelector<TSource, TSelected>(
    options?): TSelected;
 ```
 
-Defined in: [useSelector.ts:129](https://github.com/TanStack/store/blob/main/packages/preact-store/src/useSelector.ts#L129)
+Defined in: [useSelector.ts:132](https://github.com/TanStack/store/blob/main/packages/preact-store/src/useSelector.ts#L132)
 
 Selects a slice of state from an atom or store and subscribes the component
 to that selection.

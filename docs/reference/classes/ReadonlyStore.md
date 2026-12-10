@@ -3,7 +3,7 @@ id: ReadonlyStore
 title: ReadonlyStore
 ---
 
-Defined in: [store.ts:59](https://github.com/TanStack/store/blob/main/packages/store/src/store.ts#L59)
+Defined in: [store.ts:60](https://github.com/TanStack/store/blob/main/packages/store/src/store.ts#L60)
 
 ## Type Parameters
 
@@ -23,7 +23,7 @@ Defined in: [store.ts:59](https://github.com/TanStack/store/blob/main/packages/s
 new ReadonlyStore<T>(getValue): ReadonlyStore<T>;
 ```
 
-Defined in: [store.ts:64](https://github.com/TanStack/store/blob/main/packages/store/src/store.ts#L64)
+Defined in: [store.ts:65](https://github.com/TanStack/store/blob/main/packages/store/src/store.ts#L65)
 
 #### Parameters
 
@@ -41,7 +41,7 @@ Defined in: [store.ts:64](https://github.com/TanStack/store/blob/main/packages/s
 new ReadonlyStore<T>(initialValue): ReadonlyStore<T>;
 ```
 
-Defined in: [store.ts:65](https://github.com/TanStack/store/blob/main/packages/store/src/store.ts#L65)
+Defined in: [store.ts:66](https://github.com/TanStack/store/blob/main/packages/store/src/store.ts#L66)
 
 #### Parameters
 
@@ -63,7 +63,7 @@ Defined in: [store.ts:65](https://github.com/TanStack/store/blob/main/packages/s
 get state(): T;
 ```
 
-Defined in: [store.ts:73](https://github.com/TanStack/store/blob/main/packages/store/src/store.ts#L73)
+Defined in: [store.ts:74](https://github.com/TanStack/store/blob/main/packages/store/src/store.ts#L74)
 
 ##### Returns
 
@@ -83,7 +83,7 @@ Omit.state
 get(): T;
 ```
 
-Defined in: [store.ts:76](https://github.com/TanStack/store/blob/main/packages/store/src/store.ts#L76)
+Defined in: [store.ts:77](https://github.com/TanStack/store/blob/main/packages/store/src/store.ts#L77)
 
 #### Returns
 
@@ -100,16 +100,20 @@ Omit.get
 ### subscribe()
 
 ```ts
-subscribe(observerOrFn): Subscription;
+subscribe(observerOrFn, error?): Subscription;
 ```
 
-Defined in: [store.ts:79](https://github.com/TanStack/store/blob/main/packages/store/src/store.ts#L79)
+Defined in: [store.ts:80](https://github.com/TanStack/store/blob/main/packages/store/src/store.ts#L80)
 
 #### Parameters
 
 ##### observerOrFn
 
 [`Observer`](../type-aliases/Observer.md)\<`T`\> \| ((`value`) => `void`)
+
+##### error?
+
+(`err`) => `void`
 
 #### Returns
 
