@@ -140,16 +140,24 @@ Defined in: [store.ts:43](https://github.com/TanStack/store/blob/main/packages/s
 ### subscribe()
 
 ```ts
-subscribe(observerOrFn): Subscription;
+subscribe(observerOrFn, error?): Subscription;
 ```
 
-Defined in: [store.ts:52](https://github.com/TanStack/store/blob/main/packages/store/src/store.ts#L52)
+Defined in: [store.ts:57](https://github.com/TanStack/store/blob/main/packages/store/src/store.ts#L57)
+
+Use the second argument with a function subscriber, or an observer object's
+`error` method, to handle errors thrown while reading the store.
+Errors thrown by the subscriber callback propagate to `setState`.
 
 #### Parameters
 
 ##### observerOrFn
 
 [`Observer`](../type-aliases/Observer.md)\<`T`\> \| ((`value`) => `void`)
+
+##### error?
+
+(`err`) => `void`
 
 #### Returns
 

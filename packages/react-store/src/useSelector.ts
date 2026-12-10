@@ -1,13 +1,8 @@
-import { useCallback } from 'react'
-import { useSyncExternalStoreWithSelector } from 'use-sync-external-store/shim/with-selector'
+import { useEffect, useRef, useSyncExternalStore } from 'react'
 
 export interface UseSelectorOptions<TSelected> {
   compare?: (a: TSelected, b: TSelected) => boolean
 }
-
-type SyncExternalStoreSubscribe = Parameters<
-  typeof useSyncExternalStoreWithSelector
->[0]
 
 type SelectionSource<T> = {
   get: () => T
@@ -19,8 +14,62 @@ type SelectionSource<T> = {
   }
 }
 
+/**
+ * Per-component callbacks and the committed selection used to seed new callbacks.
+ * Each snapshot callback keeps its own cache across interrupted renders.
+ */
+type Instance<TSource, TSelected> = {
+  source?: SelectionSource<TSource>
+  selector?: (snapshot: TSource) => TSelected
+  compare?: (a: TSelected, b: TSelected) => boolean
+  subscribe?: (onStoreChange: () => void) => () => void
+  getSnapshot?: () => TSelected
+  committedSelection?: { value: TSelected }
+}
+
+function identity<TSource, TSelected>(snapshot: TSource): TSelected {
+  return snapshot as unknown as TSelected
+}
+
 function defaultCompare<T>(a: T, b: T) {
   return a === b
+}
+
+function createSubscribe<T>(source: SelectionSource<T>) {
+  return (onStoreChange: () => void) => {
+    const subscription = source.subscribe(onStoreChange, onStoreChange)
+    return () => subscription.unsubscribe()
+  }
+}
+
+// Keep snapshot inputs out of the subscription's closure scope. This also
+// avoids nesting the snapshot callback inside a render's conditional scope.
+function createGetSnapshot<TSource, TSelected>(
+  source: SelectionSource<TSource>,
+  selector: (snapshot: TSource) => TSelected,
+  compare: (a: TSelected, b: TSelected) => boolean,
+  instance: Instance<TSource, TSelected>,
+): () => TSelected {
+  let cache: { snapshot: TSource; selection: { value: TSelected } } | undefined
+
+  return () => {
+    const snapshot = source.get()
+    if (cache && Object.is(cache.snapshot, snapshot)) {
+      return cache.selection.value
+    }
+
+    const selected = selector(snapshot)
+    const previous = cache?.selection ?? instance.committedSelection
+    const selection =
+      previous && compare(previous.value, selected)
+        ? previous
+        : { value: selected }
+
+    cache ??= { snapshot, selection }
+    cache.snapshot = snapshot
+    cache.selection = selection
+    return selection.value
+  }
 }
 
 /**
@@ -45,29 +94,54 @@ function defaultCompare<T>(a: T, b: T) {
  */
 export function useSelector<TSource, TSelected = NoInfer<TSource>>(
   source: SelectionSource<TSource>,
-  selector: (snapshot: TSource) => TSelected = (s) => s as unknown as TSelected,
+  selector: (snapshot: TSource) => TSelected = identity,
   options?: UseSelectorOptions<TSelected>,
 ): TSelected {
   const compare = options?.compare ?? defaultCompare
 
-  const subscribe: SyncExternalStoreSubscribe = useCallback(
-    (handleStoreChange) => {
-      const { unsubscribe } = source.subscribe(
-        handleStoreChange,
-        handleStoreChange,
-      )
-      return unsubscribe
-    },
-    [source],
+  // One ref instead of `useCallback`s. `useSyncExternalStore` re-subscribes
+  // whenever `subscribe` changes identity and schedules a passive effect plus
+  // a consistency check whenever `getSnapshot` does, so both are only rebuilt
+  // when their inputs change.
+  const instanceRef = useRef<Instance<TSource, TSelected> | null>(null)
+  const instance = instanceRef.current ?? (instanceRef.current = {})
+  const sourceChanged = instance.source !== source
+
+  if (sourceChanged) {
+    instance.subscribe = createSubscribe(source)
+  }
+
+  if (
+    sourceChanged ||
+    instance.selector !== selector ||
+    instance.compare !== compare
+  ) {
+    instance.source = source
+    instance.selector = selector
+    instance.compare = compare
+
+    // The closure captures its inputs instead of reading them from the
+    // instance so that a render which suspends with a different selector
+    // cannot change what the committed subscription selects. Each closure owns its cached selection.
+    instance.getSnapshot = createGetSnapshot(
+      source,
+      selector,
+      compare,
+      instance,
+    )
+  }
+
+  const selected = useSyncExternalStore(
+    instance.subscribe!,
+    instance.getSnapshot!,
+    instance.getSnapshot,
   )
 
-  const getSnapshot = useCallback(() => source.get(), [source])
+  useEffect(() => {
+    if (instanceRef.current) {
+      instanceRef.current.committedSelection = { value: selected }
+    }
+  }, [selected])
 
-  return useSyncExternalStoreWithSelector(
-    subscribe,
-    getSnapshot,
-    getSnapshot,
-    selector,
-    compare,
-  )
+  return selected
 }
