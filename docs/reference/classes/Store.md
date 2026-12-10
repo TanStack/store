@@ -143,10 +143,11 @@ Defined in: [store.ts:43](https://github.com/TanStack/store/blob/main/packages/s
 subscribe(observerOrFn, error?): Subscription;
 ```
 
-Defined in: [store.ts:56](https://github.com/TanStack/store/blob/main/packages/store/src/store.ts#L56)
+Defined in: [store.ts:57](https://github.com/TanStack/store/blob/main/packages/store/src/store.ts#L57)
 
-Use the second argument to handle errors when subscribing with a function.
-For an observer object, define its `error` method to receive errors.
+Use the second argument with a function subscriber, or an observer object's
+`error` method, to handle errors thrown while reading the store.
+Errors thrown by the subscriber callback propagate to `setState`.
 
 #### Parameters
 

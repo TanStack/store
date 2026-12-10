@@ -3,7 +3,7 @@ id: ReadonlyStore
 title: ReadonlyStore
 ---
 
-Defined in: [store.ts:64](https://github.com/TanStack/store/blob/main/packages/store/src/store.ts#L64)
+Defined in: [store.ts:65](https://github.com/TanStack/store/blob/main/packages/store/src/store.ts#L65)
 
 ## Type Parameters
 
@@ -23,7 +23,7 @@ Defined in: [store.ts:64](https://github.com/TanStack/store/blob/main/packages/s
 new ReadonlyStore<T>(getValue): ReadonlyStore<T>;
 ```
 
-Defined in: [store.ts:69](https://github.com/TanStack/store/blob/main/packages/store/src/store.ts#L69)
+Defined in: [store.ts:70](https://github.com/TanStack/store/blob/main/packages/store/src/store.ts#L70)
 
 #### Parameters
 
@@ -41,7 +41,7 @@ Defined in: [store.ts:69](https://github.com/TanStack/store/blob/main/packages/s
 new ReadonlyStore<T>(initialValue): ReadonlyStore<T>;
 ```
 
-Defined in: [store.ts:70](https://github.com/TanStack/store/blob/main/packages/store/src/store.ts#L70)
+Defined in: [store.ts:71](https://github.com/TanStack/store/blob/main/packages/store/src/store.ts#L71)
 
 #### Parameters
 
@@ -63,7 +63,7 @@ Defined in: [store.ts:70](https://github.com/TanStack/store/blob/main/packages/s
 get state(): T;
 ```
 
-Defined in: [store.ts:78](https://github.com/TanStack/store/blob/main/packages/store/src/store.ts#L78)
+Defined in: [store.ts:79](https://github.com/TanStack/store/blob/main/packages/store/src/store.ts#L79)
 
 ##### Returns
 
@@ -83,7 +83,7 @@ Omit.state
 get(): T;
 ```
 
-Defined in: [store.ts:81](https://github.com/TanStack/store/blob/main/packages/store/src/store.ts#L81)
+Defined in: [store.ts:82](https://github.com/TanStack/store/blob/main/packages/store/src/store.ts#L82)
 
 #### Returns
 
@@ -103,10 +103,11 @@ Omit.get
 subscribe(observerOrFn, error?): Subscription;
 ```
 
-Defined in: [store.ts:88](https://github.com/TanStack/store/blob/main/packages/store/src/store.ts#L88)
+Defined in: [store.ts:90](https://github.com/TanStack/store/blob/main/packages/store/src/store.ts#L90)
 
-Use the second argument to handle errors when subscribing with a function.
-For an observer object, define its `error` method to receive errors.
+Use the second argument with a function subscriber, or an observer object's
+`error` method, to handle errors thrown while reading the store.
+Errors thrown by the subscriber callback propagate to `setState`.
 
 #### Parameters
 
