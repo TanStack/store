@@ -2,4 +2,4 @@
 '@tanstack/store': patch
 ---
 
-Finish notifying subscribers before rethrowing the first subscriber error, so pending notifications cannot spill into an unrelated store update.
+Keep notifying subscribers when one throws, then rethrow the first uncaught subscriber error. This avoids deferring notifications to an unrelated store update.

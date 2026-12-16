@@ -93,4 +93,4 @@ count.setState(() => 5); // Logs: "The count is now: 5"
 unsubscribe();
 ```
 
-If a subscriber throws synchronously, the store finishes delivering pending notifications before rethrowing the first error. State changes are not rolled back.
+If a subscriber throws synchronously, the outermost update or batch continues notifying the other subscribers, then rethrows the first uncaught subscriber error. State changes are not rolled back.

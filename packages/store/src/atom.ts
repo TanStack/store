@@ -64,6 +64,9 @@ const { link, unlink, propagate, checkDirty, shallowPropagate } =
 
 let notifyIndex = 0
 let queuedEffectsLength = 0
+let flushDepth = 0
+let firstFailure: { error: unknown } | undefined
+let comparisonFailed = false
 let activeSub: ReactiveNode | undefined
 let batchDepth = 0
 
@@ -90,22 +93,32 @@ export function flush(): void {
   if (batchDepth > 0) {
     return
   }
-  let firstFailure: { error: unknown } | undefined
-  while (notifyIndex < queuedEffectsLength) {
-    // eslint-disable-next-line no-shadow
-    const effect = queuedEffects[notifyIndex]!
-    queuedEffects[notifyIndex++] = undefined
-    try {
-      effect.notify()
-    } catch (error) {
-      // Leaving work in this shared queue would run it on an unrelated update.
-      firstFailure ??= { error }
+  try {
+    ++flushDepth
+    while (notifyIndex < queuedEffectsLength) {
+      const current = queuedEffects[notifyIndex]!
+      queuedEffects[notifyIndex++] = undefined
+      try {
+        current.notify()
+      } catch (error) {
+        // Let nested writes throw to their caller. The outer flush resumes
+        // once the active subscriber has unwound.
+        if (flushDepth > 1) throw error
+        firstFailure ??= { error }
+        if (comparisonFailed) throw firstFailure.error
+      }
     }
-  }
-  notifyIndex = 0
-  queuedEffectsLength = 0
-  if (firstFailure) {
-    throw firstFailure.error
+    // Keep consumed slots available to interrupted dependency checks.
+    if (!firstFailure || flushDepth === 1) {
+      notifyIndex = 0
+      queuedEffectsLength = 0
+      if (firstFailure) throw firstFailure.error
+    }
+  } finally {
+    if (!--flushDepth) {
+      firstFailure = undefined
+      comparisonFailed = false
+    }
   }
 }
 
@@ -245,6 +258,8 @@ export function createAtom<T>(
           try {
             newValue = getter(oldValue)
           } catch (error) {
+            // A dependency comparison interrupted this getter during recovery.
+            if (firstFailure && comparisonFailed) throw error
             computedError = { error }
             return true
           }
@@ -261,6 +276,19 @@ export function createAtom<T>(
         const recovered = computedError !== undefined
         computedError = undefined
         return changed || recovered
+      } catch (error) {
+        // Don't drain past a failed comparison, even inside a nested read.
+        // If we're already draining, the next read must retry the comparison
+        // rather than return the previous snapshot.
+        if (shouldTrackDeps && (flushDepth > 0 || batchDepth > 0)) {
+          comparisonFailed = true
+          if (firstFailure) {
+            atom.flags |= DIRTY
+            // The interrupted get() didn't reach its usual link() call.
+            if (prevSub !== undefined) link(atom, prevSub, cycle)
+          }
+        }
+        throw error
       } finally {
         activeSub = prevSub
         if (shouldTrackDeps) {
@@ -317,6 +345,18 @@ interface Effect extends ReactiveNode {
   stop: () => void
 }
 
+function checkPendingEffect(sub: Effect): boolean {
+  try {
+    return checkDirty(sub.deps!, sub)
+  } catch (error) {
+    // If draining after a subscriber error interrupted a dependency check,
+    // put the effect back in order. Its subscriber hasn't run yet.
+    if (firstFailure) queuedEffects[--notifyIndex] = sub
+    comparisonFailed = true
+    throw error
+  }
+}
+
 function effect(fn: () => (() => void) | undefined): Effect {
   const run = () => {
     const prevSub = activeSub
@@ -351,7 +391,7 @@ function effect(fn: () => (() => void) | undefined): Effect {
 
     notify(): void {
       const flags = this.flags
-      if (flags & DIRTY || (flags & PENDING && checkDirty(this.deps!, this))) {
+      if (flags & DIRTY || (flags & PENDING && checkPendingEffect(this))) {
         run()
       } else {
         this.flags = WATCHING

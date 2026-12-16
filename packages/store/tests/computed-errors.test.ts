@@ -1,5 +1,5 @@
 import { describe, expect, test, vi } from 'vitest'
-import { createAtom, createStore } from '../src'
+import { batch, createAtom, createStore } from '../src'
 
 function setup(initialValue = 1) {
   const input = createAtom(initialValue)
@@ -14,7 +14,72 @@ function setup(initialValue = 1) {
   return { input, computed: createAtom(getter), getter, error }
 }
 
+function setupFailingComparison() {
+  const input = createAtom(0)
+  const computed = createAtom(() => input.get(), {
+    compare: (prev, next) => {
+      if (next === 1) throw new Error('compare failed')
+      return prev === next
+    },
+  })
+  return { input, computed }
+}
+
 describe('computed atom errors', () => {
+  test.each(['direct', 'nested'])(
+    'a failed comparison during a %s update stops delivery before a stale read',
+    (mode) => {
+      const { input, computed } = setupFailingComparison()
+      const seen: Array<[number, number]> = []
+      // Check the computed dependency before the next observer reads it.
+      computed.subscribe({})
+      input.subscribe((value) => seen.push([value, computed.get()]))
+
+      const trigger = mode === 'direct' ? input : createAtom(0)
+      if (mode === 'nested') trigger.subscribe((value) => input.set(value))
+
+      expect(() => trigger.set(1)).toThrow('compare failed')
+      input.set(2)
+      expect(seen).toEqual([[2, 2]])
+    },
+  )
+
+  test('a failed comparison after a subscriber error preserves the first error and notification order', () => {
+    const { input, computed } = setupFailingComparison()
+    const seen: Array<string> = []
+    input.subscribe((value) => {
+      if (value === 1) throw new Error('subscriber failed')
+    })
+    computed.subscribe((value) => seen.push(`computed:${value}`))
+    input.subscribe((value) => seen.push(`input:${value}`))
+
+    expect(() => input.set(1)).toThrow('subscriber failed')
+    expect(() => computed.get()).toThrow('compare failed')
+    input.set(2)
+    expect(seen).toEqual(['computed:2', 'input:2'])
+  })
+
+  test('an interrupted getter stays subscribed to the input that can recover it', () => {
+    const save = createAtom(0)
+    const { input, computed } = setupFailingComparison()
+    const total = createAtom(() => computed.get() + input.get())
+    const seen: Array<number> = []
+    save.subscribe(() => {
+      throw new Error('save failed')
+    })
+    total.subscribe((value) => seen.push(value))
+
+    expect(() => {
+      batch(() => {
+        save.set(1)
+        input.set(1)
+      })
+    }).toThrow('save failed')
+    input.set(2)
+    input.set(3)
+    expect(seen).toEqual([4, 6])
+  })
+
   test('reports a getter error to observers without throwing from set()', () => {
     const { input, computed, error } = setup()
     const next = vi.fn()
