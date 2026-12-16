@@ -30,6 +30,25 @@ describe('store', () => {
     expect(subscription).toHaveBeenCalledTimes(1)
   })
 
+  test('a throwing subscriber does not defer notifications to an unrelated store update', () => {
+    const locale = createStore('en')
+    const search = createStore('')
+    const seen: Array<string> = []
+    const saveError = new Error('save failed')
+
+    locale.subscribe(() => {
+      throw saveError
+    })
+    locale.subscribe((value) => seen.push(`locale:${value}`))
+    search.subscribe((value) => seen.push(`search:${value}`))
+
+    expect(() => locale.setState(() => 'fr')).toThrow(saveError)
+    expect(seen).toEqual(['locale:fr'])
+
+    search.setState(() => 'cat')
+    expect(seen).toEqual(['locale:fr', 'search:cat'])
+  })
+
   test(`setState passes previous state`, () => {
     const store = createStore(3)
 

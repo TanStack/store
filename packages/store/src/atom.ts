@@ -90,14 +90,23 @@ export function flush(): void {
   if (batchDepth > 0) {
     return
   }
+  let firstFailure: { error: unknown } | undefined
   while (notifyIndex < queuedEffectsLength) {
     // eslint-disable-next-line no-shadow
     const effect = queuedEffects[notifyIndex]!
     queuedEffects[notifyIndex++] = undefined
-    effect.notify()
+    try {
+      effect.notify()
+    } catch (error) {
+      // Leaving work in this shared queue would run it on an unrelated update.
+      firstFailure ??= { error }
+    }
   }
   notifyIndex = 0
   queuedEffectsLength = 0
+  if (firstFailure) {
+    throw firstFailure.error
+  }
 }
 
 type AsyncAtomState<TData, TError = unknown> =
