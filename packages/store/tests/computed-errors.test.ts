@@ -26,6 +26,55 @@ function setupFailingComparison() {
 }
 
 describe('computed atom errors', () => {
+  test.each([false, true])(
+    'a recovered comparison does not interrupt the batch (subscribed: %s)',
+    (subscribed) => {
+      const { input, computed } = setupFailingComparison()
+      const save = createAtom(0)
+      const next = vi.fn()
+      save.subscribe(() => {
+        throw new Error('save failed')
+      })
+      save.subscribe(next)
+      if (subscribed) computed.subscribe({})
+
+      expect(computed.get()).toBe(0)
+      expect(() => {
+        batch(() => {
+          input.set(1)
+          expect(() => computed.get()).toThrow('compare failed')
+          input.set(2)
+          expect(computed.get()).toBe(2)
+          save.set(1)
+        })
+      }).toThrow('save failed')
+      expect(next).toHaveBeenCalledExactlyOnceWith(1)
+    },
+  )
+
+  test('a caught comparison in a subscriber does not defer notifications to another update', () => {
+    const { input, computed } = setupFailingComparison()
+    const save = createAtom(0)
+    const search = createAtom(0)
+    const seen: Array<string> = []
+    computed.get()
+    input.set(1)
+    save.subscribe(() => {
+      expect(() => computed.get()).toThrow('compare failed')
+    })
+    save.subscribe(() => {
+      throw new Error('save failed')
+    })
+    save.subscribe(() => seen.push('save'))
+    search.subscribe(() => seen.push('search'))
+
+    expect(() => save.set(1)).toThrow('save failed')
+    seen.push('caught')
+    search.set(1)
+    expect(seen).toEqual(['save', 'caught', 'search'])
+    expect(() => computed.get()).toThrow('compare failed')
+  })
+
   test.each(['direct', 'nested'])(
     'a failed comparison during a %s update stops delivery before a stale read',
     (mode) => {

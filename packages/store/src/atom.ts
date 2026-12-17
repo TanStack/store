@@ -66,7 +66,7 @@ let notifyIndex = 0
 let queuedEffectsLength = 0
 let flushDepth = 0
 let firstFailure: { error: unknown } | undefined
-let comparisonFailed = false
+let failedComparisons: Set<ReactiveNode> | undefined
 let activeSub: ReactiveNode | undefined
 let batchDepth = 0
 
@@ -105,7 +105,7 @@ export function flush(): void {
         // once the active subscriber has unwound.
         if (flushDepth > 1) throw error
         firstFailure ??= { error }
-        if (comparisonFailed) throw firstFailure.error
+        if (failedComparisons?.size) throw firstFailure.error
       }
     }
     // Keep consumed slots available to interrupted dependency checks.
@@ -117,7 +117,7 @@ export function flush(): void {
   } finally {
     if (!--flushDepth) {
       firstFailure = undefined
-      comparisonFailed = false
+      failedComparisons = undefined
     }
   }
 }
@@ -259,7 +259,7 @@ export function createAtom<T>(
             newValue = getter(oldValue)
           } catch (error) {
             // A dependency comparison interrupted this getter during recovery.
-            if (firstFailure && comparisonFailed) throw error
+            if (firstFailure && failedComparisons?.size) throw error
             computedError = { error }
             return true
           }
@@ -270,6 +270,9 @@ export function createAtom<T>(
               : getValue
         }
         const changed = oldValue === undefined || !compare(oldValue, newValue)
+        // A caught comparison can recover before the batch delivers its
+        // notifications. Only that atom's success clears its failure.
+        failedComparisons?.delete(atom)
         if (changed) {
           atom._snapshot = newValue
         }
@@ -277,12 +280,15 @@ export function createAtom<T>(
         computedError = undefined
         return changed || recovered
       } catch (error) {
-        // Don't drain past a failed comparison, even inside a nested read.
-        // If we're already draining, the next read must retry the comparison
-        // rather than return the previous snapshot.
+        // A standalone read has no queued dependents. Retry it on the next
+        // read instead of interrupting delivery to unrelated subscribers.
         if (shouldTrackDeps && (flushDepth > 0 || batchDepth > 0)) {
-          comparisonFailed = true
-          if (firstFailure) {
+          const hasDependents = atom.subs !== undefined || prevSub !== undefined
+          if (hasDependents) {
+            failedComparisons ??= new Set()
+            failedComparisons.add(atom)
+          }
+          if (!hasDependents || firstFailure) {
             atom.flags |= DIRTY
             // The interrupted get() didn't reach its usual link() call.
             if (prevSub !== undefined) link(atom, prevSub, cycle)
@@ -351,8 +357,9 @@ function checkPendingEffect(sub: Effect): boolean {
   } catch (error) {
     // If draining after a subscriber error interrupted a dependency check,
     // put the effect back in order. Its subscriber hasn't run yet.
-    if (firstFailure) queuedEffects[--notifyIndex] = sub
-    comparisonFailed = true
+    if (firstFailure && failedComparisons?.size) {
+      queuedEffects[--notifyIndex] = sub
+    }
     throw error
   }
 }
