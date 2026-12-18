@@ -9,7 +9,7 @@ title: createStore
 function createStore<T>(getValue): ReadonlyStore<T>;
 ```
 
-Defined in: [store.ts:86](https://github.com/TanStack/store/blob/main/packages/store/src/store.ts#L86)
+Defined in: [store.ts:88](https://github.com/TanStack/store/blob/main/packages/store/src/store.ts#L88)
 
 ### Type Parameters
 
@@ -33,7 +33,7 @@ Defined in: [store.ts:86](https://github.com/TanStack/store/blob/main/packages/s
 function createStore<T>(initialValue): Store<T>;
 ```
 
-Defined in: [store.ts:89](https://github.com/TanStack/store/blob/main/packages/store/src/store.ts#L89)
+Defined in: [store.ts:91](https://github.com/TanStack/store/blob/main/packages/store/src/store.ts#L91)
 
 ### Type Parameters
 
@@ -57,7 +57,7 @@ Defined in: [store.ts:89](https://github.com/TanStack/store/blob/main/packages/s
 function createStore<T, TActions>(initialValue, actions): Store<T, TActions>;
 ```
 
-Defined in: [store.ts:90](https://github.com/TanStack/store/blob/main/packages/store/src/store.ts#L90)
+Defined in: [store.ts:92](https://github.com/TanStack/store/blob/main/packages/store/src/store.ts#L92)
 
 ### Type Parameters
 
