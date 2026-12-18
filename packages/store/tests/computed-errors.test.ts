@@ -14,11 +14,11 @@ function setup(initialValue = 1) {
   return { input, computed: createAtom(getter), getter, error }
 }
 
-function setupFailingComparison() {
+function setupFailingComparison(error = new Error('compare failed')) {
   const input = createAtom(0)
   const computed = createAtom(() => input.get(), {
     compare: (prev, next) => {
-      if (next === 1) throw new Error('compare failed')
+      if (next === 1) throw error
       return prev === next
     },
   })
@@ -52,12 +52,13 @@ describe('computed atom errors', () => {
     },
   )
 
-  test('a caught comparison in a subscriber does not defer notifications to another update', () => {
+  test('a caught comparison in a read-only graph does not defer unrelated notifications', () => {
     const { input, computed } = setupFailingComparison()
     const save = createAtom(0)
     const search = createAtom(0)
     const seen: Array<string> = []
-    computed.get()
+    const derived = createAtom(() => computed.get())
+    expect(derived.get()).toBe(0)
     input.set(1)
     save.subscribe(() => {
       expect(() => computed.get()).toThrow('compare failed')
@@ -73,6 +74,82 @@ describe('computed atom errors', () => {
     search.set(1)
     expect(seen).toEqual(['save', 'caught', 'search'])
     expect(() => computed.get()).toThrow('compare failed')
+    expect(() => derived.get()).toThrow('compare failed')
+  })
+
+  test('a comparison caught in a batch does not notify subscribers of an unchanged value', () => {
+    const { input, computed } = setupFailingComparison()
+    const next = vi.fn()
+    computed.subscribe(next)
+    batch(() => {
+      input.set(1)
+      expect(() => computed.get()).toThrow('compare failed')
+      input.set(0)
+    })
+    expect(next).not.toHaveBeenCalled()
+    input.set(2)
+    expect(next).toHaveBeenCalledExactlyOnceWith(2)
+  })
+
+  test.each([false, true])(
+    'a subscription survives an initial comparison failure (earlier subscriber threw: %s)',
+    (earlierFailure) => {
+      const { input, computed } = setupFailingComparison()
+      const trigger = createAtom(0)
+      const next = vi.fn()
+      const onError = vi.fn()
+      computed.get()
+      input.set(1)
+      if (earlierFailure) {
+        trigger.subscribe(() => {
+          throw new Error('first')
+        })
+      }
+      trigger.subscribe(() => {
+        expect(() => computed.get()).toThrow('compare failed')
+        computed.subscribe({ next, error: onError })
+      })
+
+      if (earlierFailure) expect(() => trigger.set(1)).toThrow('first')
+      else trigger.set(1)
+      expect(onError).toHaveBeenCalledTimes(1)
+      input.set(2)
+      input.set(3)
+      expect(next.mock.calls).toEqual([[2], [3]])
+    },
+  )
+
+  test('an unrelated failed comparison does not redirect a getter error to a nested writer', () => {
+    const { input, computed, error } = setup()
+    // Even the same thrown value can come from two independent reads.
+    const other = setupFailingComparison(error)
+    const trigger = createAtom(0)
+    const seen: Array<unknown> = []
+    other.computed.subscribe({})
+    computed.subscribe({
+      error(e) {
+        seen.push(e)
+        other.input.set(2)
+      },
+    })
+    trigger.subscribe(() => {
+      throw new Error('first')
+    })
+    trigger.subscribe(() => {
+      expect(() => other.computed.get()).toThrow(error)
+      input.set(-1)
+      seen.push('returned')
+    })
+
+    expect(() => {
+      batch(() => {
+        trigger.set(1)
+        // The nested write checks this getter before the other comparison.
+        input.set(2)
+        other.input.set(1)
+      })
+    }).toThrow('first')
+    expect(seen).toEqual([error, 'returned'])
   })
 
   test.each(['direct', 'nested'])(
@@ -81,8 +158,10 @@ describe('computed atom errors', () => {
       const { input, computed } = setupFailingComparison()
       const seen: Array<[number, number]> = []
       // Check the computed dependency before the next observer reads it.
-      computed.subscribe({})
-      input.subscribe((value) => seen.push([value, computed.get()]))
+      const derived =
+        mode === 'direct' ? computed : createAtom(() => computed.get())
+      derived.subscribe({})
+      input.subscribe((value) => seen.push([value, derived.get()]))
 
       const trigger = mode === 'direct' ? input : createAtom(0)
       if (mode === 'nested') trigger.subscribe((value) => input.set(value))
@@ -111,7 +190,8 @@ describe('computed atom errors', () => {
   test('an interrupted getter stays subscribed to the input that can recover it', () => {
     const save = createAtom(0)
     const { input, computed } = setupFailingComparison()
-    const total = createAtom(() => computed.get() + input.get())
+    const derived = createAtom(() => computed.get())
+    const total = createAtom(() => derived.get() + input.get())
     const seen: Array<number> = []
     save.subscribe(() => {
       throw new Error('save failed')

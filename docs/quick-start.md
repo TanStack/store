@@ -93,4 +93,4 @@ count.setState(() => 5); // Logs: "The count is now: 5"
 unsubscribe();
 ```
 
-If a subscriber throws synchronously, the outermost update or batch continues notifying the other subscribers, then rethrows the first uncaught subscriber error. State changes are not rolled back.
+If a subscriber throws synchronously, the outermost update or batch continues notifying the other subscribers, then rethrows the first uncaught subscriber error. State changes are not rolled back. A failed comparison while checking a computed dependency can still interrupt delivery to avoid publishing a stale value.

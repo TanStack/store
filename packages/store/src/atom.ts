@@ -67,6 +67,7 @@ let queuedEffectsLength = 0
 let flushDepth = 0
 let firstFailure: { error: unknown } | undefined
 let failedComparisons: Set<ReactiveNode> | undefined
+let interruptedGetter: { sub: ReactiveNode; error: unknown } | undefined
 let activeSub: ReactiveNode | undefined
 let batchDepth = 0
 
@@ -87,6 +88,23 @@ function purgeDeps(sub: ReactiveNode) {
   while (dep !== undefined) {
     dep = unlink(dep, sub)
   }
+}
+
+// Computed atoms can depend on each other without any queued subscribers.
+// Only inspect the downstream graph when a comparison fails.
+function hasPendingEffect(atom: ReactiveNode, reader?: ReactiveNode): boolean {
+  if (!atom.subs && !reader?.subs) return false
+  const nodes = new Set([atom])
+  // A getter can start reading this dependency before get() has linked it.
+  if (reader) nodes.add(reader)
+  for (const node of nodes) {
+    for (let edge = node.subs; edge; edge = edge.nextSub) {
+      const sub = edge.sub
+      if (sub.flags & MUTABLE) nodes.add(sub)
+      else if (sub.flags & (DIRTY | PENDING)) return true
+    }
+  }
+  return false
 }
 
 export function flush(): void {
@@ -118,6 +136,7 @@ export function flush(): void {
     if (!--flushDepth) {
       firstFailure = undefined
       failedComparisons = undefined
+      interruptedGetter = undefined
     }
   }
 }
@@ -258,8 +277,14 @@ export function createAtom<T>(
           try {
             newValue = getter(oldValue)
           } catch (error) {
-            // A dependency comparison interrupted this getter during recovery.
-            if (firstFailure && failedComparisons?.size) throw error
+            // Only a failed dependency read can interrupt this getter. Its
+            // own errors still go to the observer, even during recovery.
+            if (
+              interruptedGetter?.sub === atom &&
+              Object.is(interruptedGetter.error, error)
+            ) {
+              throw error
+            }
             computedError = { error }
             return true
           }
@@ -280,24 +305,29 @@ export function createAtom<T>(
         computedError = undefined
         return changed || recovered
       } catch (error) {
-        // A standalone read has no queued dependents. Retry it on the next
-        // read instead of interrupting delivery to unrelated subscribers.
         if (shouldTrackDeps && (flushDepth > 0 || batchDepth > 0)) {
-          const hasDependents = atom.subs !== undefined || prevSub !== undefined
-          if (hasDependents) {
+          if (hasPendingEffect(atom, prevSub)) {
             failedComparisons ??= new Set()
             failedComparisons.add(atom)
-          }
-          if (!hasDependents || firstFailure) {
+            if (firstFailure) {
+              atom.flags |= DIRTY
+              if (prevSub) interruptedGetter = { sub: prevSub, error }
+            }
+          } else if (prevSub === undefined && atom.subs === undefined) {
+            // A standalone read can retry immediately.
             atom.flags |= DIRTY
-            // The interrupted get() didn't reach its usual link() call.
-            if (prevSub !== undefined) link(atom, prevSub, cycle)
+          } else {
+            // Keep the failed read visible without leaving the atom dirty:
+            // a new subscription needs the next input change to propagate.
+            computedError = { error }
+            if (atom.subs) shallowPropagate(atom.subs)
           }
         }
         throw error
       } finally {
         activeSub = prevSub
         if (shouldTrackDeps) {
+          if (interruptedGetter?.sub === atom) interruptedGetter = undefined
           atom.flags &= ~RECURSED_CHECK
           purgeDeps(atom)
         }
@@ -309,18 +339,25 @@ export function createAtom<T>(
     atom.flags = MUTABLE | DIRTY
     atom.get = function (): T {
       const flags = atom.flags
-      if (flags & DIRTY || (flags & PENDING && checkDirty(atom.deps!, atom))) {
-        if (atom._update()) {
-          const subs = atom.subs
-          if (subs !== undefined) {
-            shallowPropagate(subs)
+      try {
+        if (
+          flags & DIRTY ||
+          (flags & PENDING && checkDirty(atom.deps!, atom))
+        ) {
+          if (atom._update()) {
+            const subs = atom.subs
+            if (subs !== undefined) {
+              shallowPropagate(subs)
+            }
           }
+        } else if (flags & PENDING) {
+          atom.flags = flags & ~PENDING
         }
-      } else if (flags & PENDING) {
-        atom.flags = flags & ~PENDING
-      }
-      if (activeSub !== undefined) {
-        link(atom, activeSub, cycle)
+      } finally {
+        // Even a failed initial read must subscribe to the atom it requested.
+        if (activeSub !== undefined) {
+          link(atom, activeSub, cycle)
+        }
       }
       if (computedError !== undefined) {
         throw computedError.error
