@@ -43,4 +43,27 @@ describe('batch', () => {
     }
     expect(seen).toEqual(['a:1', 'b:2', 'caught'])
   })
+
+  test.each([new Error('callback'), undefined])(
+    'preserves a callback failure (%s) when a subscriber also throws',
+    (failure) => {
+      const store = createStore(0)
+      const seen: Array<number | string> = []
+      store.subscribe(() => {
+        throw new Error('subscriber')
+      })
+      store.subscribe((value) => seen.push(value))
+
+      try {
+        batch(() => {
+          store.setState(() => 1)
+          throw failure
+        })
+      } catch (error) {
+        expect(error).toBe(failure)
+        seen.push('caught')
+      }
+      expect(seen).toEqual([1, 'caught'])
+    },
+  )
 })

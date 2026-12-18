@@ -7,9 +7,10 @@ import {
   UNPROPAGATED,
   WATCHING,
   createReactiveSystem,
+  isOnPath,
 } from './alien'
 
-import type { ReactiveNode } from './alien'
+import type { CheckStack, Link, ReactiveNode } from './alien'
 import type {
   Atom,
   AtomOptions,
@@ -37,7 +38,11 @@ export function toObserver<T>(
 
 interface InternalAtom<T> extends ReactiveNode {
   _snapshot: T
-  _update: (getValue?: T | ((snapshot: T) => T)) => boolean
+  _update: (
+    getValue?: T | ((snapshot: T) => T),
+    edge?: Link,
+    stack?: CheckStack,
+  ) => boolean
   get: () => T
   subscribe: (observerOrFn: Observer<T> | ((value: T) => void)) => Subscription
 }
@@ -46,8 +51,8 @@ const queuedEffects: Array<Effect | undefined> = []
 let cycle = 0
 const { link, unlink, propagate, checkDirty, shallowPropagate } =
   createReactiveSystem({
-    update(atom: InternalAtom<any>): boolean {
-      return atom._update()
+    update(atom: InternalAtom<any>, edge, stack): boolean {
+      return atom._update(undefined, edge, stack)
     },
     // eslint-disable-next-line no-shadow
     notify(effect: Effect): void {
@@ -71,14 +76,21 @@ let activeSub: ReactiveNode | undefined
 let batchDepth = 0
 
 export function batch(fn: () => void) {
+  let firstFailure: { error: unknown } | undefined
+  ++batchDepth
   try {
-    ++batchDepth
     fn()
-  } finally {
-    if (!--batchDepth) {
+  } catch (error) {
+    firstFailure = { error }
+  }
+  if (!--batchDepth) {
+    try {
       flush()
+    } catch (error) {
+      firstFailure ??= { error }
     }
   }
+  if (firstFailure) throw firstFailure.error
 }
 
 function purgeDeps(sub: ReactiveNode) {
@@ -242,7 +254,7 @@ export function createAtom<T>(
         },
       }
     },
-    _update(getValue?: T | ((snapshot: T) => T)): boolean {
+    _update(getValue, edge, stack): boolean {
       const prevSub = activeSub
       // Concrete async results keep the dependencies collected by the getter.
       const shouldTrackDeps =
@@ -265,6 +277,15 @@ export function createAtom<T>(
           try {
             newValue = getter(oldValue)
           } catch (error) {
+            // A cached read can now escape a getter that used to catch it,
+            // even when the getter still reads the same dependency.
+            if (
+              !computedError &&
+              atom.depsTail &&
+              checkingEffect?.comparison?.source !== atom
+            ) {
+              comparisonHandlers.get(atom)?.delete(atom.depsTail.dep)
+            }
             computedError = { error }
             return true
           }
@@ -296,14 +317,21 @@ export function createAtom<T>(
         // Finish updating the graph before get() throws, just as for a
         // getter error. A reader can catch it and still track the next input.
         const check = checkingEffect
-        const reader = check?.deps?.dep
         const handledBy = computedError?.handledBy
         computedError = { error, retryOnRead: compare === undefined }
         if (prevSub && prevSub.flags & MUTABLE) {
-          // Only the getter that triggered the comparison can retry it.
-          // A cached read by a sibling must not silence its next failure.
-          if (reader) computedError.handledBy = new WeakSet([reader])
-        } else if (reader && prevSub === check && handledBy?.has(reader)) {
+          if (check) check.comparison = { source: atom, failure: computedError }
+        } else if (
+          check?.deps &&
+          prevSub === check &&
+          handledBy?.has(check.deps.dep) &&
+          isOnPath(
+            edge,
+            stack,
+            ({ sub, dep }) =>
+              comparisonHandlers.get(sub)?.get(dep) === handledBy,
+          )
+        ) {
           computedError.handledBy = handledBy
         } else {
           computedError.direct = true
@@ -348,6 +376,9 @@ export function createAtom<T>(
         link(atom, activeSub, cycle)
       }
       if (computedError !== undefined) {
+        if (checkingEffect && activeSub && activeSub.flags & MUTABLE) {
+          trackComparison(checkingEffect, activeSub, atom)
+        }
         throw computedError.error
       }
       return atom._snapshot
@@ -374,11 +405,43 @@ export function createAtom<T>(
 interface ComputedError {
   error: unknown
   direct?: boolean
-  handledBy?: WeakSet<ReactiveNode>
+  handledBy?: ComparisonHandler
   retryOnRead?: boolean
 }
 
+// A retry belongs to the original subscribed reader and the getter that
+// handled the failure. Neither should be retained by a cached error.
+type ComparisonHandler = WeakSet<ReactiveNode>
+
+// Identify a read by its getter and dependency. Links may be rebuilt if
+// the getter changes the order in which it reads other dependencies.
+const comparisonHandlers = new WeakMap<
+  ReactiveNode,
+  WeakMap<ReactiveNode, ComparisonHandler>
+>()
+
+function trackComparison(
+  check: Effect,
+  getter: ReactiveNode,
+  dep: ReactiveNode,
+) {
+  const comparison = check.comparison
+  if (comparison?.source !== dep || !check.deps) return
+  // Follow the original failure through forwarding getters. A cached
+  // sibling read must not take responsibility for the next comparison.
+  let reads = comparisonHandlers.get(getter)
+  if (!reads) {
+    reads = new WeakMap()
+    comparisonHandlers.set(getter, reads)
+  }
+  const handler = new WeakSet([check.deps.dep])
+  reads.set(dep, handler)
+  comparison.failure.handledBy = handler
+  comparison.source = getter
+}
+
 interface Effect extends ReactiveNode {
+  comparison?: { source: ReactiveNode; failure: ComputedError }
   notify: () => void
   stop: () => void
 }
@@ -391,6 +454,7 @@ function checkPendingEffect(sub: Effect): boolean {
   try {
     return checkDirty(sub.deps!, sub)
   } finally {
+    sub.comparison = undefined
     activeSub = prevSub
     checkingEffect = prevCheck
   }

@@ -343,6 +343,54 @@ describe('computed atom errors', () => {
     expect(next).toHaveBeenCalledExactlyOnceWith(2)
   })
 
+  test.each(['separate', 'shared', 'inline'])(
+    'a disabled fallback cannot hide a new comparison failure (%s)',
+    (mode) => {
+      const input = createAtom(0)
+      const refresh = createAtom(0)
+      const enabled = createAtom(true)
+      const trigger = createAtom(0)
+      const computed = createAtom(() => input.get(), {
+        compare(prev, next) {
+          if (next < 0) throw new Error(`invalid: ${next}`)
+          return prev === next
+        },
+      })
+      const strict = createAtom(() => computed.get())
+      const source = mode === 'separate' ? computed : strict
+      const fallback = createAtom(() => {
+        refresh.get()
+        if (mode === 'inline' && !enabled.get()) return source.get()
+        try {
+          return source.get()
+        } catch {
+          return -1
+        }
+      })
+      const selected =
+        mode === 'inline'
+          ? fallback
+          : createAtom(() => (enabled.get() ? fallback.get() : strict.get()))
+      const next = vi.fn()
+      selected.subscribe(next)
+      expect(strict.get()).toBe(0)
+      batch(() => {
+        input.set(-1)
+        refresh.set(1)
+      })
+      expect(next).toHaveBeenCalledExactlyOnceWith(-1)
+
+      enabled.set(false)
+      expect(() => selected.get()).toThrow('invalid: -1')
+      trigger.subscribe(() => {
+        expect(() => input.set(-2)).toThrow('invalid: -2')
+        input.set(3)
+      })
+      trigger.set(1)
+      expect(next.mock.calls).toEqual([[-1], [3]])
+    },
+  )
+
   test.each([0, 2])(
     'a nested writer can retry with %i before a fallback is delivered',
     (retry) => {

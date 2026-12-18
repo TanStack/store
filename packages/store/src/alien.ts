@@ -25,6 +25,26 @@ interface Stack<T> {
   prev: Stack<T> | undefined
 }
 
+export type CheckStack = Stack<Link>
+
+// Inspect the current dependency path without consuming checkDirty's stack.
+// Only forks need an entry; otherwise the sole subscriber is the parent.
+export function isOnPath(
+  link: Link | undefined,
+  stack: CheckStack | undefined,
+  matches: (link: Link) => boolean,
+): boolean {
+  while (link !== undefined) {
+    if (matches(link)) return true
+    link = link.sub.subs
+    if (link?.nextSub !== undefined) {
+      link = stack?.value
+      stack = stack?.prev
+    }
+  }
+  return false
+}
+
 export type ReactiveFlags = number
 
 export const NONE = 0
@@ -43,7 +63,7 @@ export function createReactiveSystem({
   notify,
   unwatched,
 }: {
-  update(sub: ReactiveNode): boolean
+  update(sub: ReactiveNode, link: Link, stack: CheckStack | undefined): boolean
   notify(sub: ReactiveNode): void
   unwatched(sub: ReactiveNode): void
 }) {
@@ -186,7 +206,7 @@ export function createReactiveSystem({
   }
 
   function checkDirty(link: Link, sub: ReactiveNode): boolean {
-    let stack: Stack<Link> | undefined
+    let stack: CheckStack | undefined
     let checkDepth = 0
     let dirty = false
 
@@ -197,7 +217,7 @@ export function createReactiveSystem({
       if (sub.flags & DIRTY) {
         dirty = true
       } else if ((flags & (MUTABLE | DIRTY)) === (MUTABLE | DIRTY)) {
-        if (update(dep)) {
+        if (update(dep, link, stack)) {
           const subs = dep.subs!
           if (subs.nextSub !== undefined) {
             shallowPropagate(subs)
@@ -238,7 +258,7 @@ export function createReactiveSystem({
           link = firstSub
         }
         if (dirty) {
-          dirty = update(sub)
+          dirty = update(sub, link, stack)
           if (dirty && hasMultipleSubs) {
             shallowPropagate(firstSub)
           }
