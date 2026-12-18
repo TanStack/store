@@ -1,5 +1,12 @@
 # @tanstack/angular-store
 
+## 0.11.4
+
+### Patch Changes
+
+- Updated dependencies [[`84fdd68`](https://github.com/TanStack/store/commit/84fdd68092e7452971e878ad67a5a2657d128caa), [`772f781`](https://github.com/TanStack/store/commit/772f7812c985996deb4e9a56ee0f5034855a43d1), [`a67af73`](https://github.com/TanStack/store/commit/a67af73703c412dfd1897b7e5228a55662dedbe2)]:
+  - @tanstack/store@0.11.4
+
 ## 0.11.3
 
 ### Patch Changes
