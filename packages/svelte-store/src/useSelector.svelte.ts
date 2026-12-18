@@ -1,3 +1,4 @@
+import { untrack } from 'svelte'
 import type { Atom, ReadonlyAtom, ReadonlyStore, Store } from '@tanstack/store'
 
 export interface UseSelectorOptions<TSelected> {
@@ -38,15 +39,24 @@ export function useSelector<TState, TSelected = NoInfer<TState>>(
   let slice = $state.raw(selector(source.get()))
 
   $effect(() => {
-    const unsub = source.subscribe((s) => {
-      const data = selector(s)
+    const handleStoreChange = () => {
+      const data = selector(source.get())
       if (compare(slice, data)) {
         return
       }
       slice = data
-    }).unsubscribe
+    }
 
-    return unsub
+    const subscription = source.subscribe(handleStoreChange)
+    try {
+      // Catch changes made before subscribing, without tracking `slice`.
+      untrack(handleStoreChange)
+    } catch (error) {
+      subscription.unsubscribe()
+      throw error
+    }
+
+    return () => subscription.unsubscribe()
   })
 
   return {
