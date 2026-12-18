@@ -129,6 +129,39 @@ describe('computed atom errors', () => {
     },
   )
 
+  test.each([false, true])(
+    'a subscription survives a throwing compare accessor (already subscribed: %s)',
+    (subscribed) => {
+      const input = createAtom(0)
+      const error = new Error('compare unavailable')
+      let fail = false
+      const computed = createAtom(() => input.get(), {
+        get compare() {
+          if (fail) throw error
+          return Object.is
+        },
+      })
+      const next = vi.fn()
+      const onError = vi.fn()
+      expect(computed.get()).toBe(0)
+      if (subscribed) computed.subscribe({ next, error: onError })
+
+      fail = true
+      if (subscribed) {
+        expect(() => input.set(1)).toThrow(error)
+        expect(onError).not.toHaveBeenCalled()
+      } else {
+        input.set(1)
+        computed.subscribe({ next, error: onError })
+        expect(onError).toHaveBeenCalledExactlyOnceWith(error)
+      }
+      fail = false
+      if (!subscribed) expect(computed.get()).toBe(1)
+      input.set(2)
+      expect(next).toHaveBeenCalledExactlyOnceWith(2)
+    },
+  )
+
   test('an unrelated failed comparison does not redirect a getter error to a nested writer', () => {
     const { input, computed, error } = setup()
     // Even the same thrown value can come from two independent reads.
@@ -333,6 +366,90 @@ describe('computed atom errors', () => {
       expect(next.mock.calls).toEqual(retry === 0 ? [] : [[retry]])
     },
   )
+
+  test.each([false, true])(
+    'each invalid nested write throws before a valid retry (wrapped: %s)',
+    (wrapped) => {
+      const input = createAtom(0)
+      const trigger = createAtom(0)
+      const first = new Error('first comparison')
+      const second = wrapped ? first : new Error('second comparison')
+      const computed = createAtom(() => input.get(), {
+        compare(prev, next) {
+          if (next === 1) throw first
+          if (next === 2) throw second
+          return prev === next
+        },
+      })
+      const reader = wrapped ? createAtom(() => computed.get()) : computed
+      const next = vi.fn()
+      const onError = vi.fn()
+      reader.subscribe({ next, error: onError })
+      const caught: Array<unknown> = []
+      trigger.subscribe(() => {
+        throw new Error('save failed')
+      })
+      trigger.subscribe(() => {
+        for (const value of [1, 2, 3]) {
+          try {
+            input.set(value)
+          } catch (error) {
+            caught.push(error)
+          }
+        }
+      })
+
+      expect(() => trigger.set(1)).toThrow('save failed')
+      expect(caught).toHaveLength(2)
+      expect(caught[0]).toBe(first)
+      expect(caught[1]).toBe(second)
+      expect(onError).not.toHaveBeenCalled()
+      expect(next).toHaveBeenCalledExactlyOnceWith(3)
+    },
+  )
+
+  test('a retry checks only dependencies the getter still uses', () => {
+    const enabled = createAtom(true)
+    const input = createAtom(0)
+    const trigger = createAtom(0)
+    const computed = createAtom(() => input.get(), {
+      compare() {
+        throw new Error('compare failed')
+      },
+    })
+    const selected = createAtom(() => (enabled.get() ? computed.get() : -1))
+    const next = vi.fn()
+    selected.subscribe(next)
+    trigger.subscribe(() => {
+      expect(() => input.set(1)).toThrow('compare failed')
+      batch(() => {
+        enabled.set(false)
+        input.set(2)
+      })
+    })
+
+    trigger.set(1)
+    expect(next).toHaveBeenCalledExactlyOnceWith(-1)
+  })
+
+  test('a read during a batch cannot hide a later comparison failure', () => {
+    const { input, computed } = setupFailingComparison()
+    const next = vi.fn()
+    const onError = vi.fn()
+    computed.subscribe({ next, error: onError })
+
+    expect(() => {
+      batch(() => {
+        input.set(2)
+        expect(computed.get()).toBe(2)
+        input.set(1)
+      })
+    }).toThrow('compare failed')
+    expect(onError).not.toHaveBeenCalled()
+    expect(() => computed.get()).toThrow('compare failed')
+    input.set(3)
+    expect(next).toHaveBeenCalledExactlyOnceWith(3)
+  })
 
   test('an interrupted getter stays subscribed to the input that can recover it', () => {
     const save = createAtom(0)

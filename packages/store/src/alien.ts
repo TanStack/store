@@ -34,6 +34,9 @@ export const RECURSED_CHECK = 4
 export const RECURSED = 8
 export const DIRTY = 16
 export const PENDING = 32
+// The last update completed, but the dependency check was interrupted
+// before its change could propagate to the readers.
+export const UNPROPAGATED = 64
 /*@__NO_SIDE_EFFECTS__*/
 export function createReactiveSystem({
   update,
@@ -211,15 +214,21 @@ export function createReactiveSystem({
         continue
       }
 
-      if (!dirty) {
-        const nextDep = link.nextDep
-        if (nextDep !== undefined) {
-          link = nextDep
-          continue
+      while (true) {
+        if (!dirty) {
+          // Use a deferred change only after checking for newer inputs.
+          if (link.dep.flags & UNPROPAGATED) {
+            link.dep.flags &= ~UNPROPAGATED
+            shallowPropagate(link.dep.subs!)
+            dirty = true
+          } else if (link.nextDep !== undefined) {
+            link = link.nextDep
+            continue top
+          }
         }
-      }
 
-      while (checkDepth--) {
+        if (checkDepth === 0) return dirty
+        --checkDepth
         const firstSub = sub.subs!
         const hasMultipleSubs = firstSub.nextSub !== undefined
         if (hasMultipleSubs) {
@@ -229,26 +238,15 @@ export function createReactiveSystem({
           link = firstSub
         }
         if (dirty) {
-          if (update(sub)) {
-            if (hasMultipleSubs) {
-              shallowPropagate(firstSub)
-            }
-            sub = link.sub
-            continue
+          dirty = update(sub)
+          if (dirty && hasMultipleSubs) {
+            shallowPropagate(firstSub)
           }
-          dirty = false
         } else {
           sub.flags &= ~PENDING
         }
         sub = link.sub
-        const nextDep = link.nextDep
-        if (nextDep !== undefined) {
-          link = nextDep
-          continue top
-        }
       }
-
-      return dirty
     } while (true)
   }
 

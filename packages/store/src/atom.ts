@@ -4,6 +4,7 @@ import {
   NONE,
   PENDING,
   RECURSED_CHECK,
+  UNPROPAGATED,
   WATCHING,
   createReactiveSystem,
 } from './alien'
@@ -208,12 +209,15 @@ export function createAtom<T>(
       // Only a subscriber that saw the error needs that recovery notification.
       let observedVersion: number | undefined
       const e = effect(() => {
+        const previousError = computedError
         let value: T
         try {
           value = atom.get()
         } catch (error) {
-          // A direct comparison failure goes to the caller of get() or set().
+          // A read earlier in the batch can already have marked this effect
+          // dirty. Only a cached failure has been reported to its caller.
           if (computedError?.direct && observedVersion !== undefined) {
+            if (computedError !== previousError) throw error
             return
           }
           observedVersion = -1
@@ -240,7 +244,6 @@ export function createAtom<T>(
     },
     _update(getValue?: T | ((snapshot: T) => T)): boolean {
       const prevSub = activeSub
-      const compare = options?.compare ?? Object.is
       // Concrete async results keep the dependencies collected by the getter.
       const shouldTrackDeps =
         isComputed && (getValue === undefined || typeof getValue === 'function')
@@ -254,6 +257,7 @@ export function createAtom<T>(
         // never be recomputed without an explicit value/updater.
         return false
       }
+      let compare: AtomOptions<T>['compare']
       try {
         const oldValue = atom._snapshot
         let newValue: T
@@ -264,7 +268,11 @@ export function createAtom<T>(
             computedError = { error }
             return true
           }
+          // Track the inputs even if looking up the comparator throws.
+          compare = options?.compare ?? Object.is
         } else {
+          // Resolve the option before invoking a mutable updater, as usual.
+          compare = options?.compare ?? Object.is
           newValue =
             typeof getValue === 'function'
               ? (getValue as (snapshot: T) => T)(oldValue)
@@ -289,22 +297,23 @@ export function createAtom<T>(
         // getter error. A reader can catch it and still track the next input.
         const check = checkingEffect
         const reader = check?.deps?.dep
+        const handledBy = computedError?.handledBy
+        computedError = { error, retryOnRead: compare === undefined }
         if (prevSub && prevSub.flags & MUTABLE) {
           // Only the getter that triggered the comparison can retry it.
           // A cached read by a sibling must not silence its next failure.
-          computedError = { error, retry: reader && new WeakSet([reader]) }
-          return true
-        }
-        if (reader && prevSub === check && computedError?.retry?.has(reader)) {
-          computedError = { error, retry: computedError.retry }
-          return true
-        }
-        computedError = { error, direct: true }
-        if (check && prevSub === check) {
-          // Mark pending readers before unwinding the failed check. A nested
-          // writer may correct the input before they evaluate their getters.
-          if (atom.subs) shallowPropagate(atom.subs)
-          throw error
+          if (reader) computedError.handledBy = new WeakSet([reader])
+        } else if (reader && prevSub === check && handledBy?.has(reader)) {
+          computedError.handledBy = handledBy
+        } else {
+          computedError.direct = true
+          if (check && prevSub === check) {
+            // Keep the reader pending. A retry must check the latest input
+            // before deciding whether to consume the cached failure.
+            atom.flags |= UNPROPAGATED
+            if (check.flags !== NONE) queuedEffects[--notifyIndex] = check
+            throw error
+          }
         }
         return true
       } finally {
@@ -321,7 +330,11 @@ export function createAtom<T>(
     atom.flags = MUTABLE | DIRTY
     atom.get = function (): T {
       const flags = atom.flags
-      if (flags & DIRTY || (flags & PENDING && checkDirty(atom.deps!, atom))) {
+      if (
+        flags & DIRTY ||
+        (computedError?.retryOnRead && !activeSub) ||
+        (flags & PENDING && checkDirty(atom.deps!, atom))
+      ) {
         if (atom._update()) {
           const subs = atom.subs
           if (subs !== undefined) {
@@ -361,7 +374,8 @@ export function createAtom<T>(
 interface ComputedError {
   error: unknown
   direct?: boolean
-  retry?: WeakSet<ReactiveNode>
+  handledBy?: WeakSet<ReactiveNode>
+  retryOnRead?: boolean
 }
 
 interface Effect extends ReactiveNode {
@@ -376,14 +390,6 @@ function checkPendingEffect(sub: Effect): boolean {
   checkingEffect = sub
   try {
     return checkDirty(sub.deps!, sub)
-  } catch (error) {
-    // Resume this subscriber in order, reading the cached error or the
-    // corrected value. The failed comparison itself must not run twice.
-    if (sub.flags !== NONE) {
-      sub.flags |= DIRTY
-      queuedEffects[--notifyIndex] = sub
-    }
-    throw error
   } finally {
     activeSub = prevSub
     checkingEffect = prevCheck
