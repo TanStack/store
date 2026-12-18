@@ -1,5 +1,13 @@
 # @tanstack/svelte-store
 
+## 0.12.5
+
+### Patch Changes
+
+- [#425](https://github.com/TanStack/store/pull/425) [`154dd7d`](https://github.com/TanStack/store/commit/154dd7df4daa690649b0b0b1465c6b7087d1d23a) - Add `.js` extensions to the `useAtom`, `useStore`, and `_useStore` re-exports in `index.svelte.ts` so the published package loads under Node ESM and resolves under `node16`/`nodenext` TypeScript module resolution
+- Updated dependencies [[`84fdd68`](https://github.com/TanStack/store/commit/84fdd68092e7452971e878ad67a5a2657d128caa), [`772f781`](https://github.com/TanStack/store/commit/772f7812c985996deb4e9a56ee0f5034855a43d1), [`a67af73`](https://github.com/TanStack/store/commit/a67af73703c412dfd1897b7e5228a55662dedbe2)]:
+  - @tanstack/store@0.11.4
+
 ## 0.12.4
 
 ### Patch Changes

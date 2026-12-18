@@ -1,5 +1,17 @@
 # @tanstack/store
 
+## 0.11.4
+
+### Patch Changes
+
+- [#410](https://github.com/TanStack/store/pull/410) [`84fdd68`](https://github.com/TanStack/store/commit/84fdd68092e7452971e878ad67a5a2657d128caa) - Keep async atoms reactive after their promises resolve or reject, and ignore outdated results when a newer invocation has started.
+
+- [#427](https://github.com/TanStack/store/pull/427) [`772f781`](https://github.com/TanStack/store/commit/772f7812c985996deb4e9a56ee0f5034855a43d1) - Compare regular expression patterns and flags in `compareDeep` and `compareShallow` so changes are not silently skipped.
+
+- [#428](https://github.com/TanStack/store/pull/428) [`a67af73`](https://github.com/TanStack/store/commit/a67af73703c412dfd1897b7e5228a55662dedbe2) - Keep computed atom subscriptions active when a getter throws. Notify observers through their optional error handler, rethrow the cached error on reads, and resume value notifications when the getter recovers.
+
+  Notify mounted React and Preact selectors when a computed getter throws so the nearest error boundary can render its fallback.
+
 ## 0.11.3
 
 ### Patch Changes
