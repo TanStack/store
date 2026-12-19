@@ -391,6 +391,61 @@ describe('computed atom errors', () => {
     },
   )
 
+  test.each(['successful', 'different error', 'same error'])(
+    'a read in finally cannot hide the next comparison failure (%s)',
+    (cleanup) => {
+      const error = new Error('invalid')
+      const { input, computed } = setupFailingComparison(error)
+      const other = setupFailingComparison(
+        cleanup === 'same error' ? error : new Error('other'),
+      )
+      const mode = createAtom('initial')
+      const selected = createAtom(() => {
+        const fallback = mode.get() === 'fallback'
+        try {
+          return computed.get()
+        } catch (e) {
+          if (!fallback) throw e
+          return -1
+        } finally {
+          try {
+            other.computed.get()
+          } catch {
+            // This dependency has its own fallback.
+          }
+        }
+      })
+      const next = vi.fn()
+      selected.subscribe(next)
+      batch(() => {
+        input.set(1)
+        if (cleanup !== 'successful') other.input.set(1)
+        mode.set('fallback')
+      })
+      expect(selected.get()).toBe(-1)
+      mode.set('strict')
+      expect(() => selected.get()).toThrow(error)
+
+      const retry = (source: typeof input) => {
+        batch(() => {
+          source.set(0)
+          source.set(1)
+        })
+      }
+      const trigger = createAtom(0)
+      trigger.subscribe(() => {
+        if (cleanup === 'different error') retry(other.input)
+        if (cleanup === 'same error') {
+          expect(() => retry(other.input)).toThrow(error)
+        }
+        expect(() => retry(input)).toThrow(error)
+        input.set(2)
+      })
+      trigger.set(1)
+      expect(next.mock.calls).toEqual([[-1], [2]])
+    },
+  )
+
   test.each([0, 2])(
     'a nested writer can retry with %i before a fallback is delivered',
     (retry) => {

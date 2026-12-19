@@ -73,6 +73,7 @@ let queuedEffectsLength = 0
 let flushDepth = 0
 let checkingEffect: Effect | undefined
 let activeSub: ReactiveNode | undefined
+let failedReads: Map<ReactiveNode, unknown> | undefined
 let batchDepth = 0
 
 export function batch(fn: () => void) {
@@ -256,11 +257,13 @@ export function createAtom<T>(
     },
     _update(getValue, edge, stack): boolean {
       const prevSub = activeSub
+      const prevFailedReads = failedReads
       // Concrete async results keep the dependencies collected by the getter.
       const shouldTrackDeps =
         isComputed && (getValue === undefined || typeof getValue === 'function')
       if (shouldTrackDeps) {
         activeSub = atom
+        failedReads = undefined
         ++cycle
         atom.depsTail = undefined
         atom.flags = MUTABLE | RECURSED_CHECK
@@ -277,14 +280,14 @@ export function createAtom<T>(
           try {
             newValue = getter(oldValue)
           } catch (error) {
-            // A cached read can now escape a getter that used to catch it,
-            // even when the getter still reads the same dependency.
-            if (
-              !computedError &&
-              atom.depsTail &&
-              checkingEffect?.comparison?.source !== atom
-            ) {
-              comparisonHandlers.get(atom)?.delete(atom.depsTail.dep)
+            if (!computedError && failedReads) {
+              // A getter can stop catching a cached failure. Reads in finally
+              // can change depsTail. If multiple handled reads threw the same
+              // value, let the writer see the next failure from either one.
+              const reads = comparisonHandlers.get(atom)!
+              for (const [dep, reason] of failedReads) {
+                if (Object.is(reason, error)) reads.delete(dep)
+              }
             }
             computedError = { error }
             return true
@@ -347,6 +350,7 @@ export function createAtom<T>(
       } finally {
         activeSub = prevSub
         if (shouldTrackDeps) {
+          failedReads = prevFailedReads
           atom.flags &= ~RECURSED_CHECK
           purgeDeps(atom)
         }
@@ -376,8 +380,8 @@ export function createAtom<T>(
         link(atom, activeSub, cycle)
       }
       if (computedError !== undefined) {
-        if (checkingEffect && activeSub && activeSub.flags & MUTABLE) {
-          trackComparison(checkingEffect, activeSub, atom)
+        if (activeSub && activeSub.flags & MUTABLE) {
+          trackComparison(activeSub, atom, computedError.error)
         }
         throw computedError.error
       }
@@ -421,15 +425,23 @@ const comparisonHandlers = new WeakMap<
 >()
 
 function trackComparison(
-  check: Effect,
   getter: ReactiveNode,
   dep: ReactiveNode,
+  error: unknown,
 ) {
-  const comparison = check.comparison
-  if (comparison?.source !== dep || !check.deps) return
+  const check = checkingEffect
+  const comparison = check?.comparison
+  let reads = comparisonHandlers.get(getter)
+  if (comparison?.source !== dep || !check?.deps) {
+    const handler = reads?.get(dep)
+    if (handler && handler !== comparison?.failure.handledBy) {
+      failedReads ??= new Map()
+      failedReads.set(dep, error)
+    }
+    return
+  }
   // Follow the original failure through forwarding getters. A cached
   // sibling read must not take responsibility for the next comparison.
-  let reads = comparisonHandlers.get(getter)
   if (!reads) {
     reads = new WeakMap()
     comparisonHandlers.set(getter, reads)
