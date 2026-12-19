@@ -92,3 +92,5 @@ count.setState(() => 5); // Logs: "The count is now: 5"
 // Later, to cleanup
 unsubscribe();
 ```
+
+If a subscriber throws synchronously, the outermost update or batch continues notifying the other subscribers, then rethrows the first uncaught error. If the batch callback already threw, its error takes precedence. State changes are not rolled back. If a computed comparison fails, reading that value throws instead of returning a stale result.
