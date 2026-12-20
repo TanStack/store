@@ -68,30 +68,30 @@ const { link, unlink, propagate, checkDirty, shallowPropagate } =
     },
   })
 
+// Keep the presence of a failure distinct from its thrown value, even undefined.
+interface Failure {
+  error: unknown
+}
+
 let notifyIndex = 0
 let queuedEffectsLength = 0
-let flushDepth = 0
+let flushing = false
+let flushFailure: Failure | undefined
 let checkingEffect: Effect | undefined
 let activeSub: ReactiveNode | undefined
 let failedReads: FailedReads | undefined
 let batchDepth = 0
 
 export function batch(fn: () => void) {
-  let firstFailure: { error: unknown } | undefined
+  let failure: Failure | undefined
   ++batchDepth
   try {
     fn()
   } catch (error) {
-    firstFailure = { error }
+    failure = { error }
   }
-  if (!--batchDepth) {
-    try {
-      flush()
-    } catch (error) {
-      firstFailure ??= { error }
-    }
-  }
-  if (firstFailure) throw firstFailure.error
+  if (!--batchDepth) return flushQueue(failure)
+  if (failure) throw failure.error
 }
 
 function purgeDeps(sub: ReactiveNode) {
@@ -103,32 +103,36 @@ function purgeDeps(sub: ReactiveNode) {
 }
 
 export function flush(): void {
-  if (batchDepth > 0) {
-    return
-  }
-  let firstFailure: { error: unknown } | undefined
+  if (!batchDepth) flushQueue()
+}
+
+function flushQueue(failure?: Failure): void {
+  const nested = flushing
+  const previousFailure = flushFailure
+  flushing = true
+  flushFailure = failure
   try {
-    ++flushDepth
     while (notifyIndex < queuedEffectsLength) {
       const current = queuedEffects[notifyIndex]!
       queuedEffects[notifyIndex++] = undefined
       try {
         current.notify()
       } catch (error) {
+        flushFailure ??= { error }
         // A nested write can be caught and retried by the current subscriber.
         // The outer flush resumes once that subscriber has unwound.
-        if (flushDepth > 1) throw error
-        firstFailure ??= { error }
+        if (nested) break
       }
     }
-    if (flushDepth === 1) {
+    if (!nested) {
       notifyIndex = 0
       queuedEffectsLength = 0
     }
+    if (flushFailure) throw flushFailure.error
   } finally {
-    --flushDepth
+    flushing = nested
+    flushFailure = previousFailure
   }
-  if (firstFailure) throw firstFailure.error
 }
 
 type AsyncAtomState<TData, TError = unknown> =
@@ -229,7 +233,7 @@ export function createAtom<T>(
         } catch (error) {
           // A read earlier in the batch can already have marked this effect
           // dirty. Only a cached failure has been reported to its caller.
-          if (computedError?.direct && observedVersion !== undefined) {
+          if (computedError?.reportToWriter && observedVersion !== undefined) {
             if (computedError !== previousError) throw error
             return
           }
@@ -258,6 +262,7 @@ export function createAtom<T>(
     _update(getValue, edge, stack): boolean {
       const prevSub = activeSub
       const prevFailedReads = failedReads
+      const previousError = computedError
       // Concrete async results keep the dependencies collected by the getter.
       const shouldTrackDeps =
         isComputed && (getValue === undefined || typeof getValue === 'function')
@@ -280,13 +285,8 @@ export function createAtom<T>(
           try {
             newValue = getter(oldValue)
           } catch (error) {
-            const failure = { error }
-            finishReads(atom, computedError, failure)
-            computedError = failure
+            computedError = { error }
             return true
-          }
-          if (failedReads || computedError?.causes) {
-            finishReads(atom, computedError)
           }
           // Track the inputs even if looking up the comparator throws.
           compare = options?.compare ?? Object.is
@@ -303,9 +303,8 @@ export function createAtom<T>(
           atom._snapshot = newValue
           ++version
         }
-        const recovered = computedError !== undefined
         computedError = undefined
-        return changed || recovered
+        return changed || previousError !== undefined
       } catch (error) {
         if (!shouldTrackDeps) throw error
         if (prevSub === undefined && atom.subs === undefined) {
@@ -316,17 +315,21 @@ export function createAtom<T>(
         // Finish updating the graph before get() throws, just as for a
         // getter error. A reader can catch it and still track the next input.
         const check = checkingEffect
-        const handledBy = computedError?.handledBy
-        computedError = { error, retryOnRead: compare === undefined }
+        const reader = check?.deps?.dep
+        const handledBy = previousError?.comparison
+        const comparison: ComparisonHandler = {}
+        computedError = {
+          error,
+          comparison,
+          retryOnRead: compare === undefined,
+        }
         if (prevSub && prevSub.flags & MUTABLE) {
-          if (check?.deps) {
-            computedError.handledBy = { reader: new WeakSet([check.deps.dep]) }
-          }
+          if (reader) comparison.reader = new WeakSet([reader])
         } else if (
-          check?.deps &&
+          reader &&
           prevSub === check &&
-          handledBy?.reader.has(check.deps.dep) &&
-          !handledBy.escaped?.has(check.deps.dep) &&
+          handledBy?.reader?.has(reader) &&
+          !handledBy.escaped?.has(reader) &&
           isOnPath(
             edge,
             stack,
@@ -335,9 +338,11 @@ export function createAtom<T>(
               !handledBy.escaped?.has(sub),
           )
         ) {
-          computedError.handledBy = handledBy
+          computedError.comparison = handledBy
         } else {
-          computedError.direct = true
+          // A direct read throws to its caller. During notification an earlier
+          // failure can take precedence, so let observers handle this one.
+          computedError.reportToWriter = !prevSub || !flushFailure
           if (check && prevSub === check) {
             // Keep the reader pending. A retry must check the latest input
             // before deciding whether to consume the cached failure.
@@ -350,6 +355,19 @@ export function createAtom<T>(
       } finally {
         activeSub = prevSub
         if (shouldTrackDeps) {
+          // Dependency tracking includes reads made by the comparator.
+          if (failedReads || previousError?.causes) {
+            finishReads(atom, previousError, computedError)
+          }
+          // A getter error is itself observable through get(), even if the
+          // value recovers before the subscription runs at the end of a batch.
+          if (
+            computedError &&
+            !computedError.comparison &&
+            !computedError.causes
+          ) {
+            ++version
+          }
           failedReads = prevFailedReads
           atom.flags &= ~RECURSED_CHECK
           purgeDeps(atom)
@@ -380,17 +398,16 @@ export function createAtom<T>(
         link(atom, activeSub, cycle)
       }
       if (computedError !== undefined) {
+        const { error, comparison, causes } = computedError
         if (activeSub && activeSub.flags & MUTABLE) {
-          if (computedError.handledBy) {
-            trackComparison(computedError.handledBy, atom, computedError.error)
-          }
-          if (computedError.causes) {
-            for (const cause of computedError.causes) {
-              trackComparison(cause, atom, computedError.error)
+          if (comparison) trackComparison(comparison, activeSub, atom, error)
+          if (causes) {
+            for (const cause of causes) {
+              trackComparison(cause, activeSub, atom, error)
             }
           }
         }
-        throw computedError.error
+        throw error
       }
       return atom._snapshot
     }
@@ -413,10 +430,9 @@ export function createAtom<T>(
   return atom as unknown as Atom<T> | ReadonlyAtom<T>
 }
 
-interface ComputedError {
-  error: unknown
-  direct?: boolean
-  handledBy?: ComparisonHandler
+interface ComputedError extends Failure {
+  reportToWriter?: boolean
+  comparison?: ComparisonHandler
   causes?: Set<ComparisonHandler>
   retryOnRead?: boolean
 }
@@ -425,20 +441,28 @@ interface ComputedError {
 // the comparison. Track the getter/dependency pair because links can be
 // rebuilt. A cached failure must not keep any of these nodes alive.
 interface ComparisonHandler {
-  reader: WeakSet<ReactiveNode>
+  reader?: WeakSet<ReactiveNode>
   read?: WeakMap<ReactiveNode, WeakSet<ReactiveNode>>
   escaped?: WeakSet<ReactiveNode>
 }
 
-type FailedReads = Map<ComparisonHandler, { dep: ReactiveNode; error: unknown }>
+type FailedReads = Map<ComparisonHandler, { first: boolean; error: unknown }>
 
 function trackComparison(
   handler: ComparisonHandler,
+  getter: ReactiveNode,
   dep: ReactiveNode,
   error: unknown,
 ) {
   failedReads ??= new Map()
-  if (!failedReads.has(handler)) failedReads.set(handler, { dep, error })
+  if (failedReads.has(handler)) return
+  // Claim the first read before a nested getter (e.g. in finally) can
+  // finish a cached read of the same failure.
+  const first = !handler.read
+  if (first && handler.reader) {
+    handler.read = new WeakMap([[getter, new WeakSet([dep])]])
+  }
+  failedReads.set(handler, { first, error })
 }
 
 function finishReads(
@@ -446,23 +470,21 @@ function finishReads(
   previous?: ComputedError,
   failure?: ComputedError,
 ) {
-  for (const [handler, { dep, error }] of failedReads ?? []) {
+  for (const [handler, { first, error }] of failedReads ?? []) {
     if (failure && Object.is(failure.error, error)) {
       // Follow the comparison through getters, including cached reads. If
       // several reads threw the same value, any of them could have escaped.
       failure.causes ??= new Set()
       failure.causes.add(handler)
-      // A sibling can expose the failure to the reader even when the
-      // original fallback is still on the dependency path.
-      if (handler.read && !previous?.causes?.has(handler)) {
+      if (first) {
+        // A forwarding getter leaves the claim to the enclosing getter.
+        if (!handler.reader?.has(getter)) handler.read = undefined
+      } else if (!previous?.causes?.has(handler)) {
+        // A sibling can expose the failure even with the fallback on the path.
         handler.escaped ??= new WeakSet()
         handler.escaped.add(getter)
       }
-      if (!handler.reader.has(getter)) continue
     }
-    // Only the first getter to handle the failure (or the subscribed reader
-    // if it propagated all the way out) can handle a scheduled retry.
-    handler.read ??= new WeakMap([[getter, new WeakSet([dep])]])
   }
   // The reader can switch back to its fallback before the next write.
   if (previous?.causes) {

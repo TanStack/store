@@ -1,5 +1,6 @@
 import { describe, expect, test, vi } from 'vitest'
 import { batch, createAtom, createStore } from '../src'
+import type { Atom } from '../src'
 
 function setup(initialValue = 1) {
   const input = createAtom(initialValue)
@@ -23,6 +24,14 @@ function setupFailingComparison(error = new Error('compare failed')) {
     },
   })
   return { input, computed }
+}
+
+function retryComparison(input: Atom<number>) {
+  // Invalidate the input but leave the failing value in place for the check.
+  batch(() => {
+    input.set(0)
+    input.set(1)
+  })
 }
 
 function setupFallback() {
@@ -92,7 +101,24 @@ describe('computed atom errors', () => {
   })
 
   test.each([false, true])(
-    'only subscribers that saw a transient error receive same-value recovery (wrapped: %s)',
+    'an explicit getter error during a batch signals same-value recovery (wrapped: %s)',
+    (wrapped) => {
+      const { input, computed, error } = setup()
+      const reader = wrapped ? createAtom(() => computed.get()) : computed
+      const next = vi.fn()
+      reader.subscribe(next)
+
+      batch(() => {
+        input.set(-1)
+        expect(() => reader.get()).toThrow(error)
+        input.set(1)
+      })
+      expect(next).toHaveBeenCalledExactlyOnceWith(2)
+    },
+  )
+
+  test.each([false, true])(
+    'only subscribers that saw a transient comparison failure receive same-value recovery (wrapped: %s)',
     (wrapped) => {
       const { input, computed } = setupFailingComparison()
       const reader = wrapped ? createAtom(() => computed.get()) : computed
@@ -209,7 +235,7 @@ describe('computed atom errors', () => {
     expect(seen).toEqual([error, 'returned'])
   })
 
-  test.each(['direct', 'nested', 'throwing fallback'])(
+  test.each(['direct', 'nested', 'cleanup', 'throwing fallback'])(
     'a getter can recover after catching a failed comparison (%s)',
     (mode) => {
       const error = new Error('shared')
@@ -221,6 +247,13 @@ describe('computed atom errors', () => {
       const other = createAtom(() => {
         throw error
       })
+      const cleanup = createAtom(() => {
+        try {
+          return source.get()
+        } catch {
+          return 0
+        }
+      })
       const derived = createAtom(() => {
         refresh.get()
         try {
@@ -228,6 +261,9 @@ describe('computed atom errors', () => {
         } catch {
           // A separate getter can throw the very same error object.
           return mode === 'throwing fallback' ? other.get() : -1
+        } finally {
+          // Finish a cached read of the same failure before the outer getter.
+          if (mode === 'cleanup') cleanup.get()
         }
       })
       const next = vi.fn()
@@ -250,16 +286,61 @@ describe('computed atom errors', () => {
       else expect(next).toHaveBeenCalledExactlyOnceWith(-1)
 
       // Fail again without forcing the outer getter to recompute.
-      batch(() => {
-        input.set(0)
-        input.set(1)
-      })
+      retryComparison(input)
       input.set(0)
       input.set(2)
       expect(onError).toHaveBeenCalledTimes(throwing ? 2 : 0)
       expect(next.mock.calls).toEqual(throwing ? [[0], [2]] : [[-1], [0], [2]])
     },
   )
+
+  test('a cached read in a different fallback cannot take over a retry', () => {
+    const { input, computed, fallback } = setupFallback()
+    const enabled = createAtom(true)
+    const other = createAtom(() => {
+      try {
+        return computed.get()
+      } catch {
+        return -2
+      }
+    })
+    const selected = createAtom(() =>
+      enabled.get() ? fallback.get() : other.get(),
+    )
+    const next = vi.fn()
+    selected.subscribe(next)
+    expect(other.get()).toBe(0)
+    input.set(1)
+    enabled.set(false)
+    expect(() => retryComparison(input)).toThrow('compare failed')
+    input.set(2)
+    expect(next.mock.calls).toEqual([[-1], [-2], [2]])
+  })
+
+  test('a comparison can catch a failed dependency read through a retry', () => {
+    const { input, computed } = setupFailingComparison()
+    const refresh = createAtom(0)
+    const reader = createAtom(() => refresh.get(), {
+      compare(prev, next) {
+        try {
+          computed.get()
+        } catch {
+          return true
+        }
+        return prev === next
+      },
+    })
+    const next = vi.fn()
+    reader.subscribe(next)
+    refresh.set(1)
+    batch(() => {
+      input.set(1)
+      refresh.set(2)
+    })
+    retryComparison(input)
+    input.set(2)
+    expect(next.mock.calls).toEqual([[1], [2]])
+  })
 
   test.each(['direct', 'nested'])(
     'a failed comparison during a %s update never exposes a stale value',
@@ -340,12 +421,7 @@ describe('computed atom errors', () => {
     input.set(1)
     expect(fallback.get()).toBe(-1)
     first.unsubscribe()
-    expect(() => {
-      batch(() => {
-        input.set(0)
-        input.set(1)
-      })
-    }).toThrow('compare failed')
+    expect(() => retryComparison(input)).toThrow('compare failed')
     input.set(2)
     expect(next).toHaveBeenCalledExactlyOnceWith(2)
   })
@@ -423,10 +499,7 @@ describe('computed atom errors', () => {
     expect(() => selected.get()).toThrow('compare failed')
     strict.set(false)
 
-    batch(() => {
-      input.set(0)
-      input.set(1)
-    })
+    retryComparison(input)
     input.set(2)
     expect(next.mock.calls).toEqual([[-1], [-1], [4]])
   })
@@ -466,19 +539,13 @@ describe('computed atom errors', () => {
       mode.set('strict')
       expect(() => selected.get()).toThrow(error)
 
-      const retry = (source: typeof input) => {
-        batch(() => {
-          source.set(0)
-          source.set(1)
-        })
-      }
       const trigger = createAtom(0)
       trigger.subscribe(() => {
-        if (cleanup === 'different error') retry(other.input)
+        if (cleanup === 'different error') retryComparison(other.input)
         if (cleanup === 'same error') {
-          expect(() => retry(other.input)).toThrow(error)
+          expect(() => retryComparison(other.input)).toThrow(error)
         }
-        expect(() => retry(input)).toThrow(error)
+        expect(() => retryComparison(input)).toThrow(error)
         input.set(2)
       })
       trigger.set(1)
@@ -574,6 +641,31 @@ describe('computed atom errors', () => {
     trigger.set(1)
     expect(next).toHaveBeenCalledExactlyOnceWith(-1)
   })
+
+  test.each([false, true])(
+    'an observer can correct a comparison failure when the batch already threw (read: %s)',
+    (read) => {
+      const error = new Error('comparison')
+      const { input, computed } = setupFailingComparison(error)
+      const next = vi.fn()
+      const onError = vi.fn(() => input.set(3))
+      computed.subscribe({ next, error: onError })
+
+      expect(() => {
+        batch(() => {
+          if (read) {
+            input.set(2)
+            expect(computed.get()).toBe(2)
+          }
+          input.set(1)
+          throw new Error('save')
+        })
+      }).toThrow('save')
+      expect(onError).toHaveBeenCalledExactlyOnceWith(error)
+      expect(next).toHaveBeenCalledExactlyOnceWith(3)
+      expect(computed.get()).toBe(3)
+    },
+  )
 
   test('a read during a batch cannot hide a later comparison failure', () => {
     const { input, computed } = setupFailingComparison()
