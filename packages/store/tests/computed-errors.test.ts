@@ -25,6 +25,20 @@ function setupFailingComparison(error = new Error('compare failed')) {
   return { input, computed }
 }
 
+function setupFallback() {
+  const { input, computed } = setupFailingComparison()
+  const fallback = createAtom(() => {
+    try {
+      // The first write reruns this getter. Once the comparison throws,
+      // only the computed dependency can trigger the retry.
+      return computed.get() + input.get()
+    } catch {
+      return -1
+    }
+  })
+  return { input, computed, fallback }
+}
+
 describe('computed atom errors', () => {
   test.each([false, true])(
     'a recovered comparison does not interrupt the batch (subscribed: %s)',
@@ -317,14 +331,7 @@ describe('computed atom errors', () => {
   })
 
   test('a cached read cannot silence the next comparison error', () => {
-    const { input, computed } = setupFailingComparison()
-    const fallback = createAtom(() => {
-      try {
-        return computed.get() + input.get()
-      } catch {
-        return -1
-      }
-    })
+    const { input, computed, fallback } = setupFallback()
     const first = fallback.subscribe({})
     const derived = createAtom(() => computed.get())
     const next = vi.fn()
@@ -343,8 +350,8 @@ describe('computed atom errors', () => {
     expect(next).toHaveBeenCalledExactlyOnceWith(2)
   })
 
-  test.each(['separate', 'shared', 'inline'])(
-    'a disabled fallback cannot hide a new comparison failure (%s)',
+  test.each(['separate', 'shared', 'inline', 'fallback first', 'strict first'])(
+    'a fallback cannot hide a new comparison failure from a strict read (%s)',
     (mode) => {
       const input = createAtom(0)
       const refresh = createAtom(0)
@@ -357,7 +364,7 @@ describe('computed atom errors', () => {
         },
       })
       const strict = createAtom(() => computed.get())
-      const source = mode === 'separate' ? computed : strict
+      const source = mode === 'shared' || mode === 'inline' ? strict : computed
       const fallback = createAtom(() => {
         refresh.get()
         if (mode === 'inline' && !enabled.get()) return source.get()
@@ -370,9 +377,19 @@ describe('computed atom errors', () => {
       const selected =
         mode === 'inline'
           ? fallback
-          : createAtom(() => (enabled.get() ? fallback.get() : strict.get()))
+          : createAtom(() => {
+              if (enabled.get()) return fallback.get()
+              // Both branches can stay subscribed to the same failing input.
+              if (mode === 'fallback first') fallback.get()
+              try {
+                return strict.get()
+              } finally {
+                if (mode === 'strict first') fallback.get()
+              }
+            })
       const next = vi.fn()
-      selected.subscribe(next)
+      const onError = vi.fn()
+      selected.subscribe({ next, error: onError })
       expect(strict.get()).toBe(0)
       batch(() => {
         input.set(-1)
@@ -388,8 +405,31 @@ describe('computed atom errors', () => {
       })
       trigger.set(1)
       expect(next.mock.calls).toEqual([[-1], [3]])
+      expect(onError).toHaveBeenCalledExactlyOnceWith(new Error('invalid: -1'))
     },
   )
+
+  test('switching back to the fallback before a retry keeps the failure handled', () => {
+    const { input, computed, fallback } = setupFallback()
+    const strict = createAtom(false)
+    const selected = createAtom(() => {
+      const value = fallback.get()
+      return strict.get() ? computed.get() : value
+    })
+    const next = vi.fn()
+    selected.subscribe(next)
+    input.set(1)
+    strict.set(true)
+    expect(() => selected.get()).toThrow('compare failed')
+    strict.set(false)
+
+    batch(() => {
+      input.set(0)
+      input.set(1)
+    })
+    input.set(2)
+    expect(next.mock.calls).toEqual([[-1], [-1], [4]])
+  })
 
   test.each(['successful', 'different error', 'same error'])(
     'a read in finally cannot hide the next comparison failure (%s)',

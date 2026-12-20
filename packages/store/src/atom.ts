@@ -73,7 +73,7 @@ let queuedEffectsLength = 0
 let flushDepth = 0
 let checkingEffect: Effect | undefined
 let activeSub: ReactiveNode | undefined
-let failedReads: Map<ReactiveNode, unknown> | undefined
+let failedReads: FailedReads | undefined
 let batchDepth = 0
 
 export function batch(fn: () => void) {
@@ -280,17 +280,13 @@ export function createAtom<T>(
           try {
             newValue = getter(oldValue)
           } catch (error) {
-            if (!computedError && failedReads) {
-              // A getter can stop catching a cached failure. Reads in finally
-              // can change depsTail. If multiple handled reads threw the same
-              // value, let the writer see the next failure from either one.
-              const reads = comparisonHandlers.get(atom)!
-              for (const [dep, reason] of failedReads) {
-                if (Object.is(reason, error)) reads.delete(dep)
-              }
-            }
-            computedError = { error }
+            const failure = { error }
+            finishReads(atom, computedError, failure)
+            computedError = failure
             return true
+          }
+          if (failedReads || computedError?.causes) {
+            finishReads(atom, computedError)
           }
           // Track the inputs even if looking up the comparator throws.
           compare = options?.compare ?? Object.is
@@ -323,16 +319,20 @@ export function createAtom<T>(
         const handledBy = computedError?.handledBy
         computedError = { error, retryOnRead: compare === undefined }
         if (prevSub && prevSub.flags & MUTABLE) {
-          if (check) check.comparison = { source: atom, failure: computedError }
+          if (check?.deps) {
+            computedError.handledBy = { reader: new WeakSet([check.deps.dep]) }
+          }
         } else if (
           check?.deps &&
           prevSub === check &&
-          handledBy?.has(check.deps.dep) &&
+          handledBy?.reader.has(check.deps.dep) &&
+          !handledBy.escaped?.has(check.deps.dep) &&
           isOnPath(
             edge,
             stack,
             ({ sub, dep }) =>
-              comparisonHandlers.get(sub)?.get(dep) === handledBy,
+              !!handledBy.read?.get(sub)?.has(dep) &&
+              !handledBy.escaped?.has(sub),
           )
         ) {
           computedError.handledBy = handledBy
@@ -381,7 +381,14 @@ export function createAtom<T>(
       }
       if (computedError !== undefined) {
         if (activeSub && activeSub.flags & MUTABLE) {
-          trackComparison(activeSub, atom, computedError.error)
+          if (computedError.handledBy) {
+            trackComparison(computedError.handledBy, atom, computedError.error)
+          }
+          if (computedError.causes) {
+            for (const cause of computedError.causes) {
+              trackComparison(cause, atom, computedError.error)
+            }
+          }
         }
         throw computedError.error
       }
@@ -410,50 +417,62 @@ interface ComputedError {
   error: unknown
   direct?: boolean
   handledBy?: ComparisonHandler
+  causes?: Set<ComparisonHandler>
   retryOnRead?: boolean
 }
 
-// A retry belongs to the original subscribed reader and the getter that
-// handled the failure. Neither should be retained by a cached error.
-type ComparisonHandler = WeakSet<ReactiveNode>
+// A retry belongs to the subscribed reader and the getter that handled
+// the comparison. Track the getter/dependency pair because links can be
+// rebuilt. A cached failure must not keep any of these nodes alive.
+interface ComparisonHandler {
+  reader: WeakSet<ReactiveNode>
+  read?: WeakMap<ReactiveNode, WeakSet<ReactiveNode>>
+  escaped?: WeakSet<ReactiveNode>
+}
 
-// Identify a read by its getter and dependency. Links may be rebuilt if
-// the getter changes the order in which it reads other dependencies.
-const comparisonHandlers = new WeakMap<
-  ReactiveNode,
-  WeakMap<ReactiveNode, ComparisonHandler>
->()
+type FailedReads = Map<ComparisonHandler, { dep: ReactiveNode; error: unknown }>
 
 function trackComparison(
-  getter: ReactiveNode,
+  handler: ComparisonHandler,
   dep: ReactiveNode,
   error: unknown,
 ) {
-  const check = checkingEffect
-  const comparison = check?.comparison
-  let reads = comparisonHandlers.get(getter)
-  if (comparison?.source !== dep || !check?.deps) {
-    const handler = reads?.get(dep)
-    if (handler && handler !== comparison?.failure.handledBy) {
-      failedReads ??= new Map()
-      failedReads.set(dep, error)
+  failedReads ??= new Map()
+  if (!failedReads.has(handler)) failedReads.set(handler, { dep, error })
+}
+
+function finishReads(
+  getter: ReactiveNode,
+  previous?: ComputedError,
+  failure?: ComputedError,
+) {
+  for (const [handler, { dep, error }] of failedReads ?? []) {
+    if (failure && Object.is(failure.error, error)) {
+      // Follow the comparison through getters, including cached reads. If
+      // several reads threw the same value, any of them could have escaped.
+      failure.causes ??= new Set()
+      failure.causes.add(handler)
+      // A sibling can expose the failure to the reader even when the
+      // original fallback is still on the dependency path.
+      if (handler.read && !previous?.causes?.has(handler)) {
+        handler.escaped ??= new WeakSet()
+        handler.escaped.add(getter)
+      }
+      if (!handler.reader.has(getter)) continue
     }
-    return
+    // Only the first getter to handle the failure (or the subscribed reader
+    // if it propagated all the way out) can handle a scheduled retry.
+    handler.read ??= new WeakMap([[getter, new WeakSet([dep])]])
   }
-  // Follow the original failure through forwarding getters. A cached
-  // sibling read must not take responsibility for the next comparison.
-  if (!reads) {
-    reads = new WeakMap()
-    comparisonHandlers.set(getter, reads)
+  // The reader can switch back to its fallback before the next write.
+  if (previous?.causes) {
+    for (const handler of previous.causes) {
+      if (!failure?.causes?.has(handler)) handler.escaped?.delete(getter)
+    }
   }
-  const handler = new WeakSet([check.deps.dep])
-  reads.set(dep, handler)
-  comparison.failure.handledBy = handler
-  comparison.source = getter
 }
 
 interface Effect extends ReactiveNode {
-  comparison?: { source: ReactiveNode; failure: ComputedError }
   notify: () => void
   stop: () => void
 }
@@ -466,7 +485,6 @@ function checkPendingEffect(sub: Effect): boolean {
   try {
     return checkDirty(sub.deps!, sub)
   } finally {
-    sub.comparison = undefined
     activeSub = prevSub
     checkingEffect = prevCheck
   }
