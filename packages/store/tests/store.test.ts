@@ -30,6 +30,70 @@ describe('store', () => {
     expect(subscription).toHaveBeenCalledTimes(1)
   })
 
+  test('a throwing subscriber does not defer notifications to an unrelated store update', () => {
+    const locale = createStore('en')
+    const search = createStore('')
+    const seen: Array<string> = []
+    const saveError = new Error('save failed')
+
+    locale.subscribe(() => {
+      throw saveError
+    })
+    locale.subscribe((value) => seen.push(`locale:${value}`))
+    search.subscribe((value) => seen.push(`search:${value}`))
+
+    try {
+      locale.setState(() => 'fr')
+    } catch (error) {
+      expect(error).toBe(saveError)
+      seen.push('caught')
+    }
+
+    search.setState(() => 'cat')
+    expect(seen).toEqual(['locale:fr', 'caught', 'search:cat'])
+  })
+
+  test('a derived subscriber keeps receiving updates after catching a nested failure', () => {
+    const count = createStore(0)
+    const derived = createStore(() => count.state)
+    const save = createStore(0)
+    const seen: Array<number> = []
+
+    save.subscribe(() => {
+      throw new Error('save failed')
+    })
+    save.subscribe(() => count.setState(() => 2))
+    derived.subscribe((value) => {
+      seen.push(value)
+      if (value === 1) {
+        expect(() => save.setState(() => value)).toThrow('save failed')
+      }
+    })
+
+    count.setState(() => 1)
+    count.setState(() => 3)
+    expect(seen).toEqual([1, 2, 3])
+  })
+
+  test('a subscriber can retry a failed nested update synchronously', () => {
+    const trigger = createStore(0)
+    const save = createStore(0)
+    const seen: Array<number> = []
+
+    save.subscribe((value) => {
+      if (value === 1) throw new Error('save failed')
+    })
+    save.subscribe((value) => seen.push(value))
+    trigger.subscribe(() => {
+      expect(() => save.setState(() => 1)).toThrow('save failed')
+      save.setState(() => 2)
+      save.setState(() => 3)
+    })
+
+    trigger.setState(() => 1)
+    expect(seen).toEqual([2, 3])
+  })
+
   test(`setState passes previous state`, () => {
     const store = createStore(3)
 
