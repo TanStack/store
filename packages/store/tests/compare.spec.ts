@@ -63,6 +63,68 @@ describe('evaluate', () => {
     },
   )
 
+  it.each(comparators)(
+    '$name compares ArrayBuffer and DataView bytes',
+    ({ compare }) => {
+      const buffer = (...bytes: Array<number>) => new Uint8Array(bytes).buffer
+
+      expect(compare(buffer(1, 2, 3), buffer(1, 2, 3))).toBe(true)
+      expect(compare(buffer(1, 2, 3), buffer(1, 2, 4))).toBe(false)
+      expect(compare(buffer(1, 2, 3), buffer(1, 2))).toBe(false)
+      expect(compare(buffer(), buffer())).toBe(true)
+
+      expect(
+        compare(new DataView(buffer(1, 2, 3)), new DataView(buffer(1, 2, 3))),
+      ).toBe(true)
+      expect(
+        compare(new DataView(buffer(1, 2, 3)), new DataView(buffer(1, 9, 3))),
+      ).toBe(false)
+      // A view only compares the bytes inside its window.
+      expect(
+        compare(
+          new DataView(buffer(9, 1, 2, 9), 1, 2),
+          new DataView(buffer(1, 2)),
+        ),
+      ).toBe(true)
+
+      const taggedA = Object.assign(buffer(1), { tag: 'a' })
+      const taggedB = Object.assign(buffer(1), { tag: 'b' })
+      expect(compare(taggedA, taggedB)).toBe(false)
+    },
+  )
+
+  it('compareDeep compares nested ArrayBuffer bytes', () => {
+    const buffer = (...bytes: Array<number>) => new Uint8Array(bytes).buffer
+
+    expect(compareDeep({ data: buffer(1, 2) }, { data: buffer(1, 2) })).toBe(
+      true,
+    )
+    expect(compareDeep({ data: buffer(1, 2) }, { data: buffer(1, 3) })).toBe(
+      false,
+    )
+  })
+
+  it.each(comparators)(
+    '$name does not throw on detached buffers',
+    ({ compare }) => {
+      const detach = (buffer: ArrayBuffer) => {
+        structuredClone(buffer, { transfer: [buffer] })
+        return buffer
+      }
+
+      const detached = detach(new ArrayBuffer(2))
+      expect(compare(detached, new ArrayBuffer(0))).toBe(false)
+      expect(compare(detached, detach(new ArrayBuffer(2)))).toBe(true)
+
+      const viewBuffer = new ArrayBuffer(2)
+      const detachedView = new DataView(viewBuffer)
+      detach(viewBuffer)
+      expect(compare(detachedView, new DataView(new ArrayBuffer(0)))).toBe(
+        false,
+      )
+    },
+  )
+
   it('should return false for runtime cross-type comparisons', () => {
     expect(compareShallow<any>(new Date(), new Map())).toEqual(false)
     expect(compareShallow<any>(new Date(), new Set())).toEqual(false)

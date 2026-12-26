@@ -119,6 +119,23 @@ function _evaluate<T>(
     return false
   }
 
+  // An ArrayBuffer or DataView stores its bytes outside its enumerable
+  // properties, so compare the bytes themselves. A detached buffer has no
+  // readable bytes and only matches another detached buffer.
+  const bytesA = getBufferBytes(objA)
+  const bytesB = getBufferBytes(objB)
+
+  if (bytesA !== undefined && bytesB !== undefined) {
+    if (bytesA === null || bytesB === null) {
+      if (bytesA !== bytesB) return false
+    } else if (
+      bytesA.byteLength !== bytesB.byteLength ||
+      bytesA.some((byte, index) => byte !== bytesB[index])
+    ) {
+      return false
+    }
+  }
+
   const keysA = getOwnKeys(objA as object)
   const keysB = getOwnKeys(objB as object)
 
@@ -149,6 +166,31 @@ function _evaluate<T>(
   }
 
   return true
+}
+
+function getBufferBytes(obj: unknown): Uint8Array | null | undefined {
+  if (obj instanceof ArrayBuffer) {
+    return isDetached(obj) ? null : new Uint8Array(obj)
+  }
+
+  if (
+    typeof SharedArrayBuffer !== 'undefined' &&
+    obj instanceof SharedArrayBuffer
+  ) {
+    return new Uint8Array(obj)
+  }
+
+  if (obj instanceof DataView) {
+    return isDetached(obj.buffer)
+      ? null
+      : new Uint8Array(obj.buffer, obj.byteOffset, obj.byteLength)
+  }
+
+  return undefined
+}
+
+function isDetached(buffer: ArrayBufferLike): boolean {
+  return (buffer as { detached?: boolean }).detached === true
 }
 
 function getOwnKeys(obj: object): Array<string | symbol> {
