@@ -175,29 +175,21 @@ function getBufferBytes(obj: unknown): Uint8Array | null | undefined {
   // here: a custom tag would hide a real buffer, and a throwing tag
   // getter would break comparisons of ordinary objects. The filter only
   // decides whether to brand-check below.
-  if (!mightBeBinary(obj)) {
-    return undefined
-  }
-
+  //
   // Brand-check through the prototype accessors instead of instanceof so
   // buffers and views from another realm (iframe, vm context) are still
   // recognized; instanceof only matches this realm's constructors.
-  if (hasBrand(ArrayBuffer.prototype, 'byteLength', obj)) {
-    return readableBytes(() =>
-      isDetached(obj as ArrayBuffer)
-        ? null
-        : new Uint8Array(obj as ArrayBuffer),
-    )
-  }
-
-  if (
-    typeof SharedArrayBuffer !== 'undefined' &&
-    hasBrand(SharedArrayBuffer.prototype, 'byteLength', obj)
-  ) {
-    return readableBytes(() => new Uint8Array(obj as SharedArrayBuffer))
-  }
-
-  if (hasBrand(DataView.prototype, 'buffer', obj)) {
+  if (ArrayBuffer.isView(obj)) {
+    // Typed arrays already compare by their indexed properties; only a
+    // DataView needs its bytes read here. Checking the prototype tag
+    // keeps typed arrays out of the brand-check fallback entirely.
+    if (!(obj instanceof DataView)) {
+      const tag = prototypeTag(obj)
+      if (tag !== 'DataView' && tag !== null) return undefined
+    }
+    if (!hasBrand(DataView.prototype, 'buffer', obj)) {
+      return undefined
+    }
     return readableBytes(() => {
       // Read the window through the native getters: own properties named
       // buffer/byteOffset/byteLength would shadow the real window.
@@ -216,42 +208,60 @@ function getBufferBytes(obj: unknown): Uint8Array | null | undefined {
     })
   }
 
+  if (
+    !(obj instanceof ArrayBuffer) &&
+    !(
+      typeof SharedArrayBuffer !== 'undefined' &&
+      obj instanceof SharedArrayBuffer
+    )
+  ) {
+    const tag = prototypeTag(obj)
+    if (tag !== 'ArrayBuffer' && tag !== 'SharedArrayBuffer' && tag !== null) {
+      return undefined
+    }
+  }
+
+  if (hasBrand(ArrayBuffer.prototype, 'byteLength', obj)) {
+    return readableBytes(() =>
+      isDetached(obj as ArrayBuffer)
+        ? null
+        : new Uint8Array(obj as ArrayBuffer),
+    )
+  }
+
+  if (
+    typeof SharedArrayBuffer !== 'undefined' &&
+    hasBrand(SharedArrayBuffer.prototype, 'byteLength', obj)
+  ) {
+    return readableBytes(() => new Uint8Array(obj as SharedArrayBuffer))
+  }
+
   return undefined
 }
 
-function mightBeBinary(obj: unknown): boolean {
-  if (
-    obj instanceof ArrayBuffer ||
-    obj instanceof DataView ||
-    (typeof SharedArrayBuffer !== 'undefined' &&
-      obj instanceof SharedArrayBuffer) ||
-    ArrayBuffer.isView(obj)
-  ) {
-    return true
-  }
-
-  // Buffers and views from another realm fail instanceof, but their
-  // prototype chain still carries the native Symbol.toStringTag data
-  // property. Reading the descriptor never invokes user code, unlike
-  // reading the tag itself. A null-prototype object has no chain to
-  // inspect, so let the brand checks below decide for it.
-  let prototype = Object.getPrototypeOf(obj)
-  if (prototype === null) return true
-  while (prototype !== null && prototype !== Object.prototype) {
-    const tag = Object.getOwnPropertyDescriptor(
-      prototype,
-      Symbol.toStringTag,
-    )?.value
-    if (
-      tag === 'ArrayBuffer' ||
-      tag === 'SharedArrayBuffer' ||
-      tag === 'DataView'
-    ) {
-      return true
+// The native Symbol.toStringTag data property on the prototype chain, if
+// any. Buffers and views from another realm fail instanceof, but their
+// prototype chain still carries it. Reading the descriptor never invokes
+// user code, unlike reading the tag itself. Returns null when the chain
+// cannot be inspected (null prototype, or a Proxy prototype whose traps
+// throw) so the caller falls back to the brand checks instead of
+// classifying the value as non-binary.
+function prototypeTag(obj: unknown): string | null | undefined {
+  try {
+    let prototype = Object.getPrototypeOf(obj)
+    if (prototype === null) return null
+    while (prototype !== null && prototype !== Object.prototype) {
+      const tag = Object.getOwnPropertyDescriptor(
+        prototype,
+        Symbol.toStringTag,
+      )?.value
+      if (typeof tag === 'string') return tag
+      prototype = Object.getPrototypeOf(prototype)
     }
-    prototype = Object.getPrototypeOf(prototype)
+    return undefined
+  } catch {
+    return null
   }
-  return false
 }
 
 function hasBrand(prototype: object, accessor: string, obj: unknown): boolean {

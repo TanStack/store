@@ -177,6 +177,35 @@ describe('evaluate', () => {
     },
   )
 
+  it.each(comparators)(
+    '$name does not throw when a Proxy prototype traps descriptor reads',
+    ({ compare }) => {
+      const prototype = new Proxy(
+        {},
+        {
+          getOwnPropertyDescriptor() {
+            throw new Error('descriptor trap')
+          },
+        },
+      )
+      const withProxyPrototype = (value: number) =>
+        Object.assign(Object.create(prototype), { value })
+
+      expect(compare(withProxyPrototype(1), withProxyPrototype(2))).toBe(
+        false,
+      )
+      expect(compare(withProxyPrototype(1), withProxyPrototype(1))).toBe(true)
+
+      // Typed arrays still compare by their indexed properties.
+      expect(compare(new Uint8Array([1, 2]), new Uint8Array([1, 2]))).toBe(
+        true,
+      )
+      expect(compare(new Uint8Array([1, 2]), new Uint8Array([1, 3]))).toBe(
+        false,
+      )
+    },
+  )
+
   it('compareDeep compares nested ArrayBuffer bytes', () => {
     const buffer = (...bytes: Array<number>) => new Uint8Array(bytes).buffer
 
