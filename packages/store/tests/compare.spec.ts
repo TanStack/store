@@ -104,6 +104,43 @@ describe('evaluate', () => {
       const taggedA = Object.assign(buffer(1), { tag: 'a' })
       const taggedB = Object.assign(buffer(1), { tag: 'b' })
       expect(compare(taggedA, taggedB)).toBe(false)
+
+      // A custom Symbol.toStringTag must not hide the bytes.
+      const customTag = (bytes: Array<number>) =>
+        Object.defineProperty(buffer(...bytes), Symbol.toStringTag, {
+          value: 'CustomBinary',
+        })
+      expect(compare(customTag([1]), customTag([2]))).toBe(false)
+      expect(compare(customTag([1]), customTag([1]))).toBe(true)
+
+      // An inherited throwing Symbol.toStringTag getter must not break
+      // comparisons of ordinary objects.
+      const throwingTag = {}
+      Object.defineProperty(throwingTag, Symbol.toStringTag, {
+        get() {
+          throw new Error('tag')
+        },
+      })
+      const withThrowingTag = (value: number) =>
+        Object.assign(Object.create(throwingTag), { value })
+      expect(compare(withThrowingTag(1), withThrowingTag(2))).toBe(false)
+      expect(compare(withThrowingTag(1), withThrowingTag(1))).toBe(true)
+
+      if (typeof SharedArrayBuffer !== 'undefined') {
+        // A spoofed own `detached` property on a SharedArrayBuffer must
+        // not make different bytes compare equal.
+        const shared = (byte: number) => {
+          const sharedBuffer = new SharedArrayBuffer(1)
+          new Uint8Array(sharedBuffer)[0] = byte
+          return Object.assign(sharedBuffer, { detached: true })
+        }
+        expect(compare(new DataView(shared(1)), new DataView(shared(2)))).toBe(
+          false,
+        )
+        expect(compare(new DataView(shared(1)), new DataView(shared(1)))).toBe(
+          true,
+        )
+      }
     },
   )
 

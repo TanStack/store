@@ -169,16 +169,13 @@ function _evaluate<T>(
 }
 
 function getBufferBytes(obj: unknown): Uint8Array | null | undefined {
-  // Cheap non-throwing filter first: ordinary objects take this path on
-  // every comparison, and brand-checking them would throw (and catch)
-  // several TypeErrors each time. The tag can be spoofed through
-  // Symbol.toStringTag, so it only decides whether to brand-check below.
-  const tag = Object.prototype.toString.call(obj)
-  if (
-    tag !== '[object ArrayBuffer]' &&
-    tag !== '[object SharedArrayBuffer]' &&
-    tag !== '[object DataView]'
-  ) {
+  // Cheap filter first: ordinary objects take this path on every
+  // comparison, and brand-checking them would throw (and catch) several
+  // TypeErrors each time. Reading Symbol.toStringTag is not an option
+  // here: a custom tag would hide a real buffer, and a throwing tag
+  // getter would break comparisons of ordinary objects. The filter only
+  // decides whether to brand-check below.
+  if (!mightBeBinary(obj)) {
     return undefined
   }
 
@@ -222,6 +219,41 @@ function getBufferBytes(obj: unknown): Uint8Array | null | undefined {
   return undefined
 }
 
+function mightBeBinary(obj: unknown): boolean {
+  if (
+    obj instanceof ArrayBuffer ||
+    obj instanceof DataView ||
+    (typeof SharedArrayBuffer !== 'undefined' &&
+      obj instanceof SharedArrayBuffer) ||
+    ArrayBuffer.isView(obj)
+  ) {
+    return true
+  }
+
+  // Buffers and views from another realm fail instanceof, but their
+  // prototype chain still carries the native Symbol.toStringTag data
+  // property. Reading the descriptor never invokes user code, unlike
+  // reading the tag itself. A null-prototype object has no chain to
+  // inspect, so let the brand checks below decide for it.
+  let prototype = Object.getPrototypeOf(obj)
+  if (prototype === null) return true
+  while (prototype !== null && prototype !== Object.prototype) {
+    const tag = Object.getOwnPropertyDescriptor(
+      prototype,
+      Symbol.toStringTag,
+    )?.value
+    if (
+      tag === 'ArrayBuffer' ||
+      tag === 'SharedArrayBuffer' ||
+      tag === 'DataView'
+    ) {
+      return true
+    }
+    prototype = Object.getPrototypeOf(prototype)
+  }
+  return false
+}
+
 function hasBrand(prototype: object, accessor: string, obj: unknown): boolean {
   try {
     nativeGet(prototype, accessor, obj)
@@ -253,9 +285,11 @@ function isDetached(buffer: ArrayBufferLike): boolean {
   try {
     return nativeGet<boolean>(ArrayBuffer.prototype, 'detached', buffer)
   } catch {
-    // No detached getter (older runtime, or a SharedArrayBuffer): fall
-    // back to the property, and let readableBytes catch unreadable bytes.
-    return (buffer as { detached?: boolean }).detached === true
+    // No detached getter (older runtime, or a SharedArrayBuffer, which
+    // cannot be detached). Do not read the shadowable `detached`
+    // property: a truly detached buffer still throws when its bytes are
+    // read, and readableBytes converts that throw to null.
+    return false
   }
 }
 
