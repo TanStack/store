@@ -169,6 +169,19 @@ function _evaluate<T>(
 }
 
 function getBufferBytes(obj: unknown): Uint8Array | null | undefined {
+  // Cheap non-throwing filter first: ordinary objects take this path on
+  // every comparison, and brand-checking them would throw (and catch)
+  // several TypeErrors each time. The tag can be spoofed through
+  // Symbol.toStringTag, so it only decides whether to brand-check below.
+  const tag = Object.prototype.toString.call(obj)
+  if (
+    tag !== '[object ArrayBuffer]' &&
+    tag !== '[object SharedArrayBuffer]' &&
+    tag !== '[object DataView]'
+  ) {
+    return undefined
+  }
+
   // Brand-check through the prototype accessors instead of instanceof so
   // buffers and views from another realm (iframe, vm context) are still
   // recognized; instanceof only matches this realm's constructors.
@@ -189,10 +202,20 @@ function getBufferBytes(obj: unknown): Uint8Array | null | undefined {
 
   if (hasBrand(DataView.prototype, 'buffer', obj)) {
     return readableBytes(() => {
-      const view = obj as DataView
-      return isDetached(view.buffer)
+      // Read the window through the native getters: own properties named
+      // buffer/byteOffset/byteLength would shadow the real window.
+      const buffer = nativeGet<ArrayBufferLike>(
+        DataView.prototype,
+        'buffer',
+        obj,
+      )
+      return isDetached(buffer)
         ? null
-        : new Uint8Array(view.buffer, view.byteOffset, view.byteLength)
+        : new Uint8Array(
+            buffer,
+            nativeGet<number>(DataView.prototype, 'byteOffset', obj),
+            nativeGet<number>(DataView.prototype, 'byteLength', obj),
+          )
     })
   }
 
@@ -201,13 +224,17 @@ function getBufferBytes(obj: unknown): Uint8Array | null | undefined {
 
 function hasBrand(prototype: object, accessor: string, obj: unknown): boolean {
   try {
-    const get = Object.getOwnPropertyDescriptor(prototype, accessor)?.get
-    if (!get) return false
-    get.call(obj)
+    nativeGet(prototype, accessor, obj)
     return true
   } catch {
     return false
   }
+}
+
+function nativeGet<T>(prototype: object, accessor: string, obj: unknown): T {
+  const get = Object.getOwnPropertyDescriptor(prototype, accessor)?.get
+  if (!get) throw new TypeError(`Missing ${accessor} getter`)
+  return get.call(obj) as T
 }
 
 function readableBytes(read: () => Uint8Array | null): Uint8Array | null {
@@ -223,7 +250,13 @@ function readableBytes(read: () => Uint8Array | null): Uint8Array | null {
 }
 
 function isDetached(buffer: ArrayBufferLike): boolean {
-  return (buffer as { detached?: boolean }).detached === true
+  try {
+    return nativeGet<boolean>(ArrayBuffer.prototype, 'detached', buffer)
+  } catch {
+    // No detached getter (older runtime, or a SharedArrayBuffer): fall
+    // back to the property, and let readableBytes catch unreadable bytes.
+    return (buffer as { detached?: boolean }).detached === true
+  }
 }
 
 function getOwnKeys(obj: object): Array<string | symbol> {

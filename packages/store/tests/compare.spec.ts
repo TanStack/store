@@ -87,6 +87,20 @@ describe('evaluate', () => {
         ),
       ).toBe(true)
 
+      // Own properties shadowing the DataView window accessors must not
+      // hide the real window bytes.
+      const shadowedA = Object.defineProperty(
+        new DataView(buffer(1, 2, 3, 4)),
+        'byteLength',
+        { value: 2 },
+      )
+      const shadowedB = Object.defineProperty(
+        new DataView(buffer(1, 2, 9, 9)),
+        'byteLength',
+        { value: 2 },
+      )
+      expect(compare(shadowedA, shadowedB)).toBe(false)
+
       const taggedA = Object.assign(buffer(1), { tag: 'a' })
       const taggedB = Object.assign(buffer(1), { tag: 'b' })
       expect(compare(taggedA, taggedB)).toBe(false)
@@ -99,7 +113,7 @@ describe('evaluate', () => {
       const iframe = document.createElement('iframe')
       document.body.appendChild(iframe)
       try {
-        const foreign = iframe.contentWindow!
+        const foreign = iframe.contentWindow! as Window & typeof globalThis
         const buffer = (...bytes: Array<number>) =>
           new foreign.Uint8Array(bytes).buffer
 
