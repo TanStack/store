@@ -169,23 +169,50 @@ function _evaluate<T>(
 }
 
 function getBufferBytes(obj: unknown): Uint8Array | null | undefined {
-  try {
-    if (obj instanceof ArrayBuffer) {
-      return isDetached(obj) ? null : new Uint8Array(obj)
-    }
-
-    if (
-      typeof SharedArrayBuffer !== 'undefined' &&
-      obj instanceof SharedArrayBuffer
-    ) {
-      return new Uint8Array(obj)
-    }
-
-    if (obj instanceof DataView) {
-      return isDetached(obj.buffer)
+  // Brand-check through the prototype accessors instead of instanceof so
+  // buffers and views from another realm (iframe, vm context) are still
+  // recognized; instanceof only matches this realm's constructors.
+  if (hasBrand(ArrayBuffer.prototype, 'byteLength', obj)) {
+    return readableBytes(() =>
+      isDetached(obj as ArrayBuffer)
         ? null
-        : new Uint8Array(obj.buffer, obj.byteOffset, obj.byteLength)
-    }
+        : new Uint8Array(obj as ArrayBuffer),
+    )
+  }
+
+  if (
+    typeof SharedArrayBuffer !== 'undefined' &&
+    hasBrand(SharedArrayBuffer.prototype, 'byteLength', obj)
+  ) {
+    return readableBytes(() => new Uint8Array(obj as SharedArrayBuffer))
+  }
+
+  if (hasBrand(DataView.prototype, 'buffer', obj)) {
+    return readableBytes(() => {
+      const view = obj as DataView
+      return isDetached(view.buffer)
+        ? null
+        : new Uint8Array(view.buffer, view.byteOffset, view.byteLength)
+    })
+  }
+
+  return undefined
+}
+
+function hasBrand(prototype: object, accessor: string, obj: unknown): boolean {
+  try {
+    const get = Object.getOwnPropertyDescriptor(prototype, accessor)?.get
+    if (!get) return false
+    get.call(obj)
+    return true
+  } catch {
+    return false
+  }
+}
+
+function readableBytes(read: () => Uint8Array | null): Uint8Array | null {
+  try {
+    return read()
   } catch {
     // The bytes are unreadable: a detached buffer on a runtime without
     // ArrayBuffer.prototype.detached, or a DataView whose window fell out
@@ -193,8 +220,6 @@ function getBufferBytes(obj: unknown): Uint8Array | null | undefined {
     // detached buffer instead of throwing out of the comparison.
     return null
   }
-
-  return undefined
 }
 
 function isDetached(buffer: ArrayBufferLike): boolean {

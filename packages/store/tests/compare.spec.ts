@@ -93,6 +93,39 @@ describe('evaluate', () => {
     },
   )
 
+  it.each(comparators)(
+    '$name compares ArrayBuffer and DataView bytes from another realm',
+    ({ compare }) => {
+      const iframe = document.createElement('iframe')
+      document.body.appendChild(iframe)
+      try {
+        const foreign = iframe.contentWindow!
+        const buffer = (...bytes: Array<number>) =>
+          new foreign.Uint8Array(bytes).buffer
+
+        // Sanity: these really are foreign-realm values.
+        expect(buffer(1) instanceof ArrayBuffer).toBe(false)
+
+        expect(compare(buffer(1, 2, 3), buffer(1, 2, 3))).toBe(true)
+        expect(compare(buffer(1, 2, 3), buffer(1, 2, 4))).toBe(false)
+        expect(
+          compare(
+            new foreign.DataView(buffer(1, 2, 3)),
+            new foreign.DataView(buffer(1, 2, 3)),
+          ),
+        ).toBe(true)
+        expect(
+          compare(
+            new foreign.DataView(buffer(1, 2, 3)),
+            new foreign.DataView(buffer(1, 9, 3)),
+          ),
+        ).toBe(false)
+      } finally {
+        iframe.remove()
+      }
+    },
+  )
+
   it('compareDeep compares nested ArrayBuffer bytes', () => {
     const buffer = (...bytes: Array<number>) => new Uint8Array(bytes).buffer
 
