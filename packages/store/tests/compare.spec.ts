@@ -125,6 +125,54 @@ describe('evaluate', () => {
     },
   )
 
+  it.each(comparators)(
+    '$name does not throw on out-of-bounds DataViews',
+    ({ compare }) => {
+      const buffer = new ArrayBuffer(4, { maxByteLength: 8 })
+      new Uint8Array(buffer).set([1, 2, 3, 4])
+      const view = new DataView(buffer, 2, 2)
+      const expected = new DataView(new Uint8Array([3, 4]).buffer)
+      expect(compare(view, expected)).toBe(true)
+
+      // Shrinking the resizable buffer leaves the view out of bounds;
+      // reading its metadata throws, so it must not match a readable view.
+      buffer.resize(1)
+      expect(compare(view, expected)).toBe(false)
+      expect(compare(view, new DataView(new ArrayBuffer(0)))).toBe(false)
+
+      // Regrowing zero-fills the restored range, so the view is readable
+      // again but no longer holds the original bytes.
+      buffer.resize(4)
+      expect(compare(view, new DataView(new Uint8Array([0, 0]).buffer))).toBe(
+        true,
+      )
+      expect(compare(view, expected)).toBe(false)
+    },
+  )
+
+  it.each(comparators)(
+    '$name does not throw on detached buffers without the detached accessor',
+    ({ compare }) => {
+      const descriptor = Object.getOwnPropertyDescriptor(
+        ArrayBuffer.prototype,
+        'detached',
+      )
+      if (!descriptor?.configurable) return
+
+      const detached = new ArrayBuffer(2)
+      structuredClone(detached, { transfer: [detached] })
+
+      // Simulate a runtime without ArrayBuffer.prototype.detached.
+      Reflect.deleteProperty(ArrayBuffer.prototype, 'detached')
+      try {
+        expect(compare(detached, new ArrayBuffer(0))).toBe(false)
+        expect(compare(new ArrayBuffer(0), new ArrayBuffer(0))).toBe(true)
+      } finally {
+        Object.defineProperty(ArrayBuffer.prototype, 'detached', descriptor)
+      }
+    },
+  )
+
   it('should return false for runtime cross-type comparisons', () => {
     expect(compareShallow<any>(new Date(), new Map())).toEqual(false)
     expect(compareShallow<any>(new Date(), new Set())).toEqual(false)

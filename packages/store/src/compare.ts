@@ -169,21 +169,29 @@ function _evaluate<T>(
 }
 
 function getBufferBytes(obj: unknown): Uint8Array | null | undefined {
-  if (obj instanceof ArrayBuffer) {
-    return isDetached(obj) ? null : new Uint8Array(obj)
-  }
+  try {
+    if (obj instanceof ArrayBuffer) {
+      return isDetached(obj) ? null : new Uint8Array(obj)
+    }
 
-  if (
-    typeof SharedArrayBuffer !== 'undefined' &&
-    obj instanceof SharedArrayBuffer
-  ) {
-    return new Uint8Array(obj)
-  }
+    if (
+      typeof SharedArrayBuffer !== 'undefined' &&
+      obj instanceof SharedArrayBuffer
+    ) {
+      return new Uint8Array(obj)
+    }
 
-  if (obj instanceof DataView) {
-    return isDetached(obj.buffer)
-      ? null
-      : new Uint8Array(obj.buffer, obj.byteOffset, obj.byteLength)
+    if (obj instanceof DataView) {
+      return isDetached(obj.buffer)
+        ? null
+        : new Uint8Array(obj.buffer, obj.byteOffset, obj.byteLength)
+    }
+  } catch {
+    // The bytes are unreadable: a detached buffer on a runtime without
+    // ArrayBuffer.prototype.detached, or a DataView whose window fell out
+    // of bounds after its resizable buffer shrank. Treat it like a
+    // detached buffer instead of throwing out of the comparison.
+    return null
   }
 
   return undefined
