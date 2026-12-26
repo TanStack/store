@@ -63,6 +63,229 @@ describe('evaluate', () => {
     },
   )
 
+  it.each(comparators)(
+    '$name compares ArrayBuffer and DataView bytes',
+    ({ compare }) => {
+      const buffer = (...bytes: Array<number>) => new Uint8Array(bytes).buffer
+
+      expect(compare(buffer(1, 2, 3), buffer(1, 2, 3))).toBe(true)
+      expect(compare(buffer(1, 2, 3), buffer(1, 2, 4))).toBe(false)
+      expect(compare(buffer(1, 2, 3), buffer(1, 2))).toBe(false)
+      expect(compare(buffer(), buffer())).toBe(true)
+
+      expect(
+        compare(new DataView(buffer(1, 2, 3)), new DataView(buffer(1, 2, 3))),
+      ).toBe(true)
+      expect(
+        compare(new DataView(buffer(1, 2, 3)), new DataView(buffer(1, 9, 3))),
+      ).toBe(false)
+      // A view only compares the bytes inside its window.
+      expect(
+        compare(
+          new DataView(buffer(9, 1, 2, 9), 1, 2),
+          new DataView(buffer(1, 2)),
+        ),
+      ).toBe(true)
+
+      // Own properties shadowing the DataView window accessors must not
+      // hide the real window bytes.
+      const shadowedA = Object.defineProperty(
+        new DataView(buffer(1, 2, 3, 4)),
+        'byteLength',
+        { value: 2 },
+      )
+      const shadowedB = Object.defineProperty(
+        new DataView(buffer(1, 2, 9, 9)),
+        'byteLength',
+        { value: 2 },
+      )
+      expect(compare(shadowedA, shadowedB)).toBe(false)
+
+      const taggedA = Object.assign(buffer(1), { tag: 'a' })
+      const taggedB = Object.assign(buffer(1), { tag: 'b' })
+      expect(compare(taggedA, taggedB)).toBe(false)
+
+      // A custom Symbol.toStringTag must not hide the bytes.
+      const customTag = (bytes: Array<number>) =>
+        Object.defineProperty(buffer(...bytes), Symbol.toStringTag, {
+          value: 'CustomBinary',
+        })
+      expect(compare(customTag([1]), customTag([2]))).toBe(false)
+      expect(compare(customTag([1]), customTag([1]))).toBe(true)
+
+      // An inherited throwing Symbol.toStringTag getter must not break
+      // comparisons of ordinary objects.
+      const throwingTag = {}
+      Object.defineProperty(throwingTag, Symbol.toStringTag, {
+        get() {
+          throw new Error('tag')
+        },
+      })
+      const withThrowingTag = (value: number) =>
+        Object.assign(Object.create(throwingTag), { value })
+      expect(compare(withThrowingTag(1), withThrowingTag(2))).toBe(false)
+      expect(compare(withThrowingTag(1), withThrowingTag(1))).toBe(true)
+
+      if (typeof SharedArrayBuffer !== 'undefined') {
+        // A spoofed own `detached` property on a SharedArrayBuffer must
+        // not make different bytes compare equal.
+        const shared = (byte: number) => {
+          const sharedBuffer = new SharedArrayBuffer(1)
+          new Uint8Array(sharedBuffer)[0] = byte
+          return Object.assign(sharedBuffer, { detached: true })
+        }
+        expect(compare(new DataView(shared(1)), new DataView(shared(2)))).toBe(
+          false,
+        )
+        expect(compare(new DataView(shared(1)), new DataView(shared(1)))).toBe(
+          true,
+        )
+      }
+    },
+  )
+
+  it.each(comparators)(
+    '$name compares ArrayBuffer and DataView bytes from another realm',
+    ({ compare }) => {
+      const iframe = document.createElement('iframe')
+      document.body.appendChild(iframe)
+      try {
+        const foreign = iframe.contentWindow! as Window & typeof globalThis
+        const buffer = (...bytes: Array<number>) =>
+          new foreign.Uint8Array(bytes).buffer
+
+        // Sanity: these really are foreign-realm values.
+        expect(buffer(1) instanceof ArrayBuffer).toBe(false)
+
+        expect(compare(buffer(1, 2, 3), buffer(1, 2, 3))).toBe(true)
+        expect(compare(buffer(1, 2, 3), buffer(1, 2, 4))).toBe(false)
+        expect(
+          compare(
+            new foreign.DataView(buffer(1, 2, 3)),
+            new foreign.DataView(buffer(1, 2, 3)),
+          ),
+        ).toBe(true)
+        expect(
+          compare(
+            new foreign.DataView(buffer(1, 2, 3)),
+            new foreign.DataView(buffer(1, 9, 3)),
+          ),
+        ).toBe(false)
+      } finally {
+        iframe.remove()
+      }
+    },
+  )
+
+  it.each(comparators)(
+    '$name does not throw when a Proxy prototype traps descriptor reads',
+    ({ compare }) => {
+      const prototype = new Proxy(
+        {},
+        {
+          getOwnPropertyDescriptor() {
+            throw new Error('descriptor trap')
+          },
+        },
+      )
+      const withProxyPrototype = (value: number) =>
+        Object.assign(Object.create(prototype), { value })
+
+      expect(compare(withProxyPrototype(1), withProxyPrototype(2))).toBe(
+        false,
+      )
+      expect(compare(withProxyPrototype(1), withProxyPrototype(1))).toBe(true)
+
+      // Typed arrays still compare by their indexed properties.
+      expect(compare(new Uint8Array([1, 2]), new Uint8Array([1, 2]))).toBe(
+        true,
+      )
+      expect(compare(new Uint8Array([1, 2]), new Uint8Array([1, 3]))).toBe(
+        false,
+      )
+    },
+  )
+
+  it('compareDeep compares nested ArrayBuffer bytes', () => {
+    const buffer = (...bytes: Array<number>) => new Uint8Array(bytes).buffer
+
+    expect(compareDeep({ data: buffer(1, 2) }, { data: buffer(1, 2) })).toBe(
+      true,
+    )
+    expect(compareDeep({ data: buffer(1, 2) }, { data: buffer(1, 3) })).toBe(
+      false,
+    )
+  })
+
+  it.each(comparators)(
+    '$name does not throw on detached buffers',
+    ({ compare }) => {
+      const detach = (buffer: ArrayBuffer) => {
+        structuredClone(buffer, { transfer: [buffer] })
+        return buffer
+      }
+
+      const detached = detach(new ArrayBuffer(2))
+      expect(compare(detached, new ArrayBuffer(0))).toBe(false)
+      expect(compare(detached, detach(new ArrayBuffer(2)))).toBe(true)
+
+      const viewBuffer = new ArrayBuffer(2)
+      const detachedView = new DataView(viewBuffer)
+      detach(viewBuffer)
+      expect(compare(detachedView, new DataView(new ArrayBuffer(0)))).toBe(
+        false,
+      )
+    },
+  )
+
+  it.each(comparators)(
+    '$name does not throw on out-of-bounds DataViews',
+    ({ compare }) => {
+      const buffer = new ArrayBuffer(4, { maxByteLength: 8 })
+      new Uint8Array(buffer).set([1, 2, 3, 4])
+      const view = new DataView(buffer, 2, 2)
+      const expected = new DataView(new Uint8Array([3, 4]).buffer)
+      expect(compare(view, expected)).toBe(true)
+
+      // Shrinking the resizable buffer leaves the view out of bounds;
+      // reading its metadata throws, so it must not match a readable view.
+      buffer.resize(1)
+      expect(compare(view, expected)).toBe(false)
+      expect(compare(view, new DataView(new ArrayBuffer(0)))).toBe(false)
+
+      // Regrowing zero-fills the restored range, so the view is readable
+      // again but no longer holds the original bytes.
+      buffer.resize(4)
+      expect(compare(view, new DataView(new Uint8Array([0, 0]).buffer))).toBe(
+        true,
+      )
+      expect(compare(view, expected)).toBe(false)
+    },
+  )
+
+  it.each(comparators)(
+    '$name does not throw on detached buffers without the detached accessor',
+    ({ compare }) => {
+      const descriptor = Object.getOwnPropertyDescriptor(
+        ArrayBuffer.prototype,
+        'detached',
+      )
+      if (!descriptor?.configurable) return
+
+      const detached = new ArrayBuffer(2)
+      structuredClone(detached, { transfer: [detached] })
+
+      // Simulate a runtime without ArrayBuffer.prototype.detached.
+      Reflect.deleteProperty(ArrayBuffer.prototype, 'detached')
+      try {
+        expect(compare(detached, new ArrayBuffer(0))).toBe(false)
+        expect(compare(new ArrayBuffer(0), new ArrayBuffer(0))).toBe(true)
+      } finally {
+        Object.defineProperty(ArrayBuffer.prototype, 'detached', descriptor)
+      }
+    },
+  )
+
   it('should return false for runtime cross-type comparisons', () => {
     expect(compareShallow<any>(new Date(), new Map())).toEqual(false)
     expect(compareShallow<any>(new Date(), new Set())).toEqual(false)

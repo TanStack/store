@@ -119,6 +119,23 @@ function _evaluate<T>(
     return false
   }
 
+  // An ArrayBuffer or DataView stores its bytes outside its enumerable
+  // properties, so compare the bytes themselves. A detached buffer has no
+  // readable bytes and only matches another detached buffer.
+  const bytesA = getBufferBytes(objA)
+  const bytesB = getBufferBytes(objB)
+
+  if (bytesA !== undefined && bytesB !== undefined) {
+    if (bytesA === null || bytesB === null) {
+      if (bytesA !== bytesB) return false
+    } else if (
+      bytesA.byteLength !== bytesB.byteLength ||
+      bytesA.some((byte, index) => byte !== bytesB[index])
+    ) {
+      return false
+    }
+  }
+
   const keysA = getOwnKeys(objA as object)
   const keysB = getOwnKeys(objB as object)
 
@@ -149,6 +166,141 @@ function _evaluate<T>(
   }
 
   return true
+}
+
+function getBufferBytes(obj: unknown): Uint8Array | null | undefined {
+  // Cheap filter first: ordinary objects take this path on every
+  // comparison, and brand-checking them would throw (and catch) several
+  // TypeErrors each time. Reading Symbol.toStringTag is not an option
+  // here: a custom tag would hide a real buffer, and a throwing tag
+  // getter would break comparisons of ordinary objects. The filter only
+  // decides whether to brand-check below.
+  //
+  // Brand-check through the prototype accessors instead of instanceof so
+  // buffers and views from another realm (iframe, vm context) are still
+  // recognized; instanceof only matches this realm's constructors.
+  if (ArrayBuffer.isView(obj)) {
+    // Typed arrays already compare by their indexed properties; only a
+    // DataView needs its bytes read here. Checking the prototype tag
+    // keeps typed arrays out of the brand-check fallback entirely.
+    if (!(obj instanceof DataView)) {
+      const tag = prototypeTag(obj)
+      if (tag !== 'DataView' && tag !== null) return undefined
+    }
+    if (!hasBrand(DataView.prototype, 'buffer', obj)) {
+      return undefined
+    }
+    return readableBytes(() => {
+      // Read the window through the native getters: own properties named
+      // buffer/byteOffset/byteLength would shadow the real window.
+      const buffer = nativeGet<ArrayBufferLike>(
+        DataView.prototype,
+        'buffer',
+        obj,
+      )
+      return isDetached(buffer)
+        ? null
+        : new Uint8Array(
+            buffer,
+            nativeGet<number>(DataView.prototype, 'byteOffset', obj),
+            nativeGet<number>(DataView.prototype, 'byteLength', obj),
+          )
+    })
+  }
+
+  if (
+    !(obj instanceof ArrayBuffer) &&
+    !(
+      typeof SharedArrayBuffer !== 'undefined' &&
+      obj instanceof SharedArrayBuffer
+    )
+  ) {
+    const tag = prototypeTag(obj)
+    if (tag !== 'ArrayBuffer' && tag !== 'SharedArrayBuffer' && tag !== null) {
+      return undefined
+    }
+  }
+
+  if (hasBrand(ArrayBuffer.prototype, 'byteLength', obj)) {
+    return readableBytes(() =>
+      isDetached(obj as ArrayBuffer)
+        ? null
+        : new Uint8Array(obj as ArrayBuffer),
+    )
+  }
+
+  if (
+    typeof SharedArrayBuffer !== 'undefined' &&
+    hasBrand(SharedArrayBuffer.prototype, 'byteLength', obj)
+  ) {
+    return readableBytes(() => new Uint8Array(obj as SharedArrayBuffer))
+  }
+
+  return undefined
+}
+
+// The native Symbol.toStringTag data property on the prototype chain, if
+// any. Buffers and views from another realm fail instanceof, but their
+// prototype chain still carries it. Reading the descriptor never invokes
+// user code, unlike reading the tag itself. Returns null when the chain
+// cannot be inspected (null prototype, or a Proxy prototype whose traps
+// throw) so the caller falls back to the brand checks instead of
+// classifying the value as non-binary.
+function prototypeTag(obj: unknown): string | null | undefined {
+  try {
+    let prototype = Object.getPrototypeOf(obj)
+    if (prototype === null) return null
+    while (prototype !== null && prototype !== Object.prototype) {
+      const tag = Object.getOwnPropertyDescriptor(
+        prototype,
+        Symbol.toStringTag,
+      )?.value
+      if (typeof tag === 'string') return tag
+      prototype = Object.getPrototypeOf(prototype)
+    }
+    return undefined
+  } catch {
+    return null
+  }
+}
+
+function hasBrand(prototype: object, accessor: string, obj: unknown): boolean {
+  try {
+    nativeGet(prototype, accessor, obj)
+    return true
+  } catch {
+    return false
+  }
+}
+
+function nativeGet<T>(prototype: object, accessor: string, obj: unknown): T {
+  const get = Object.getOwnPropertyDescriptor(prototype, accessor)?.get
+  if (!get) throw new TypeError(`Missing ${accessor} getter`)
+  return get.call(obj) as T
+}
+
+function readableBytes(read: () => Uint8Array | null): Uint8Array | null {
+  try {
+    return read()
+  } catch {
+    // The bytes are unreadable: a detached buffer on a runtime without
+    // ArrayBuffer.prototype.detached, or a DataView whose window fell out
+    // of bounds after its resizable buffer shrank. Treat it like a
+    // detached buffer instead of throwing out of the comparison.
+    return null
+  }
+}
+
+function isDetached(buffer: ArrayBufferLike): boolean {
+  try {
+    return nativeGet<boolean>(ArrayBuffer.prototype, 'detached', buffer)
+  } catch {
+    // No detached getter (older runtime, or a SharedArrayBuffer, which
+    // cannot be detached). Do not read the shadowable `detached`
+    // property: a truly detached buffer still throws when its bytes are
+    // read, and readableBytes converts that throw to null.
+    return false
+  }
 }
 
 function getOwnKeys(obj: object): Array<string | symbol> {
